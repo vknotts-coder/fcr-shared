@@ -43,11 +43,11 @@ function blockerSources(custPh: string): BlockerSource[] {
   // resolved from the sf_id via a scalar subquery (keeps the single `custPh` = sf_id parameter — no signature
   // change, so every consumer gets the fix on repin). photo_estimate.customer_sf_id is a denormalized sf_id-only
   // column (never UUID-linked), so it stays single-key.
-  //   ⚠ Set-membership (IN), NOT a scalar `= (SELECT …)`: fcr_core.customer.sf_id is NOT guaranteed unique
-  //   (reconcile placeholder/duplicate rows exist — #69/d93a113, and every single-row read in this file caps
-  //   with LIMIT 1 for that reason). A scalar subquery that resolved >1 row would raise "more than one row …"
-  //   and abort BOTH the blocker count and the atomic UPDATE guard, breaking the delete. `IN` tolerates 0/1/many
-  //   and is strictly MORE protective — a child linked to ANY customer row sharing this sf_id still blocks.
+  //   Set-membership (IN) rather than a scalar `= (SELECT …)`: fcr_core.customer.sf_id IS unique
+  //   (constraint customer_sf_id_key, fcr_core.schema.sql — verified 2026-12-02), so a scalar subquery would
+  //   also resolve at most one row and would not throw. IN is used purely as the obviously-safe, zero-match-
+  //   tolerant form — if the sf_id resolves no customer row, or a child is only sf_id-linked, it simply adds no
+  //   match — rather than relying on the uniqueness guarantee at the call site.
   const custUuidIn = `IN (SELECT id::text FROM fcr_core.customer WHERE sf_id = ${custPh})`;
   return [
     { label: "trucks", from: "fcr_core.truck", where: `(fcr_collision_customer = ${custPh} OR fcr_collision_customer ${custUuidIn}) AND deleted_at IS NULL AND is_test = false` },
