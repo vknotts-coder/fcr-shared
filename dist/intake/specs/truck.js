@@ -47,6 +47,7 @@ export const TRUCK_DATE_COLS = new Set([
     "notify_date", "status_date",
     "estimate_sent_date", "estimate_completed", "estimate_approved", "estimate_finalized",
     "revised_esimate_date",
+    "actual_delivery_date",
 ]);
 // `rework` is a real boolean column edited via a Yes/No <select>; coerced to true/false/null (blank) so the
 // value binds to the boolean column (mirrors TRAILER_BOOL_COLS). Added with the billing section (epic #28 B).
@@ -66,6 +67,16 @@ export const TRUCK_FORM_FIELDS = [
     { column: "shop", label: "Shop", section: "information", input: "select", options: ["", ...SHOPS] },
     { column: "sales_team", label: "Sales Team", section: "information", input: "select", options: ["", ...SALES_TEAMS] },
     { column: "estimator_name", label: "Estimator", section: "information", input: "select", options: ["", ...ESTIMATOR_NAMES] },
+    // Actual Delivery Date (Actual_Delivery_Date__c) — the date a unit was actually delivered / picked up by the
+    // customer. Normally stamped by the dispatch driver-run completion write-back, but a CUSTOMER-PICKUP unit
+    // never gets a driver run, so it must be settable in-app (fcr-estimating #133, Jordan 2026-12-02). Making it a
+    // form field lets updateUnit write it and record it in dispatch_dirty_cols for a field-scoped Core→SF
+    // reverse-sync. The field is already a DISPATCH_COLS.truck member in fcr-dispatch's reverse-sync, so once a
+    // dirty col, it pushes Core→SF with no dispatch change; the integration user's FLS on Actual_Delivery_Date__c
+    // is proven by the existing dispatch drivers/mark-delivered.ts flow that writes that same SF field today (NOT
+    // the schedule write-back, which by design excludes it). Apps that don't want it on their generic edit grid
+    // exclude it locally (as fcr-estimating does, surfacing it only via the dedicated Mark Delivered control).
+    { column: "actual_delivery_date", label: "Actual Delivery Date", section: "information", input: "date" },
     // Incoming Transportation
     { column: "notify_date", label: "Notify Date", section: "incoming_transport", input: "date" },
     { column: "pickup_location_name", label: "Pickup Location", section: "incoming_transport", input: "text" },
