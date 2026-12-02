@@ -1,0 +1,267 @@
+// @fcr/core/records — the day-30 PURGE of soft-deleted records (units/contacts/customers) + the restore-list
+// loader. Extracted from fcr-dispatch/src/lib/records/purge.ts (2026-12-02, #537 port). A delete soft-hides the
+// row and opens a 30-day window (delete.ts / contact-delete.ts / customer-delete.ts); once
+// `pending_delete_purge_at` passes, the purge performs the REAL Salesforce delete and finalizes the core row.
+//
+// ⚠ This purge logic is SHARED but RUN ONLY from fcr-dispatch's record-purge cron over the shared fcr_core —
+// estimating + sales do NOT run a purge of their own (the irreversible SF-delete path stays centralized in
+// dispatch). The functions live here so dispatch consumes the same copy as the soft-delete logic it pairs with.
+//
+// ⚠ Before every irreversible SF DELETE the purge RE-CHECKS SALESFORCE that the record is safe to delete — the
+// Postgres state isn't proof the async reverse-sync (a reassignment, or a child-clear) actually landed:
+//  • Units are NOT leaf (#539 r1, verified live): back-order-part objects reference the unit via master-detail
+//    (cascadeDelete=true), so a DELETE cascade-removes them. `sfHasChildren` withholds a unit with a live SF
+//    back-order part the Postgres block-if-history can't see (sync lag).
+//  • Contacts: the reassignment's SF push is enqueued, not synchronously confirmed (#540 r3). Verified live
+//    (2026-12-01) that the ONLY `restrictedDelete` referencer of a contact is `Truck.FCR_Collision_Contacts__c`
+//    (Trailer + Invoicing_Contact are orphan-lookups; no custom `cascadeDelete` child) — so the cron's
+//    truck/trailer re-check (`sfContactReferenced`) is the COMPLETE delete-blocking set.
+//
+// Gated by DISPATCH_PUSH_LIVE at the cron, like every live SF write: not live ⇒ REPORT-ONLY. One generic
+// `purgeDue` loop drives all kinds (config per kind) so the control flow can't drift.
+//
+// Pure + injectable (sfDelete / CommitWithEvent / Queryable) so it runs under vitest with a FAKE SF client
+// against a copy-on-write Neon branch — never a real org.
+
+import type { Queryable, UnitKind, CommitWithEvent } from "./delete.js";
+import { RECOVERY_WINDOW_DAYS } from "./delete.js";
+
+/** The Salesforce object per unit kind (from sync-targets.json). */
+export const SF_OBJECT: Record<UnitKind, string> = {
+  truck: "FCR_Collision_Truck__c",
+  trailer: "FCR_Collision_Trailer__c",
+};
+
+/** The back-order-part child object per unit kind — the one custom object that references a unit in SF
+ *  (Unit_Number__c = the unit's sf_id, master-detail). The SF-side child-check queries this. */
+export const CHILD_PARTS_OBJECT: Record<UnitKind, string> = {
+  truck: "FCR_Collision_Parts_on_Backorder__c",
+  trailer: "FCR_Collision_Trailer_Back_Order_Parts__c",
+};
+
+/** The SF object for a contact. */
+export const SF_CONTACT_OBJECT = "FCR_Collision_Contacts__c";
+
+/** The SF object for a customer. */
+export const SF_CUSTOMER_OBJECT = "FCR_Collision_Accounts__c";
+
+/** Deletes one SF record; MUST be idempotent (already-deleted/absent = success) so a retry never throws. */
+export type SfDelete = (sfObject: string, sfId: string) => Promise<void>;
+
+/** True when the unit still has a LIVE Salesforce back-order part (queried in SF directly). */
+export type SfHasChildren = (kind: UnitKind, sfId: string) => Promise<boolean>;
+
+/** True when a unit in SALESFORCE still references this contact (so the reassignment hasn't landed). */
+export type SfContactReferenced = (contactSfId: string) => Promise<boolean>;
+
+/** True when ANY FCR child (truck / trailer / contact) in SALESFORCE still references this customer — so the
+ *  account DELETE would be restricted (truck), orphan a trailer, or cascade-delete a contact. The app blocks a
+ *  customer with children at delete time, but the forward sync can create a child during the 30-day window, so
+ *  the purge re-checks SF and withholds. Truck/Trailer/Contact is the COMPLETE FCR child set (verified via the
+ *  FCR_Collision_Accounts__c childRelationships describe, 2026-12-01). */
+export type SfCustomerHasChildren = (customerSfId: string) => Promise<boolean>;
+
+export type DeletableKind = UnitKind | "contact" | "customer";
+
+// ─── Generic purge ───────────────────────────────────────────────────────────────────────────────────────────
+
+/** One record due for purge, kind-tagged. `label` = sf_name (unit # / contact name) for logs + summary. */
+type PurgeItem = { kind: DeletableKind; id: string; sfId: string | null; label: string | null; deletedBy: string | null };
+
+export type PurgeSummary = {
+  live: boolean;
+  due: number;
+  purged: number;
+  failed: number;
+  /** Due rows NOT purged because still referenced in SF (unit back-order part / contact's units); left pending. */
+  withheld: number;
+  errors: { kind: DeletableKind; id: string; error: string }[];
+  withheldItems: { kind: DeletableKind; id: string; label: string | null }[];
+  /** When not live: what it WOULD purge (report-only). */
+  wouldPurge?: { kind: DeletableKind; id: string; label: string | null }[];
+};
+
+/** Per-kind purge behavior; one generic loop drives all kinds so the control flow can't drift. */
+type PurgeConfig = {
+  loadDue: (client: Queryable) => Promise<PurgeItem[]>;
+  sfObjectFor: (item: PurgeItem) => string;
+  shouldWithhold: (item: PurgeItem) => Promise<boolean>;
+  finalize: (commit: CommitWithEvent, item: PurgeItem) => Promise<void>;
+  /** Re-open the recovery window for a WITHHELD (still-referenced) row, so it stays restorable + on the
+   *  restore list instead of rotting past-due (see `purgeDue`'s withhold branch + `rescheduleRow`). */
+  reschedule: (commit: CommitWithEvent, item: PurgeItem) => Promise<void>;
+};
+
+/**
+ * Purge every due record of one kind. Live: for each, re-check SF and WITHHOLD if still referenced; else
+ * SF-delete (SF-first — a real SF error leaves it pending to retry) then finalize core. No sf_id ⇒ skip SF and
+ * just finalize. Not live ⇒ report-only.
+ */
+async function purgeDue(sfDelete: SfDelete, commit: CommitWithEvent, client: Queryable, opts: { live: boolean }, cfg: PurgeConfig): Promise<PurgeSummary> {
+  const due = await cfg.loadDue(client);
+  if (!opts.live) {
+    return { live: false, due: due.length, purged: 0, failed: 0, withheld: 0, errors: [], withheldItems: [], wouldPurge: due.map((i) => ({ kind: i.kind, id: i.id, label: i.label })) };
+  }
+  let purged = 0;
+  let failed = 0;
+  const errors: PurgeSummary["errors"] = [];
+  const withheldItems: PurgeSummary["withheldItems"] = [];
+  for (const item of due) {
+    try {
+      if (item.sfId && (await cfg.shouldWithhold(item))) {
+        // Don't leave a withheld row indefinitely past-due: that would make it un-restorable (restore* +
+        // listPendingDeletes both gate on purge_at > NOW()) AND invisible on /records/deleted, yet still hidden
+        // from every `deleted_at IS NULL` surface — a permanent availability-loss with no in-app recovery
+        // (#542 r1). Re-open the 30-day window so it stays recoverable and the next run retries after the window.
+        await cfg.reschedule(commit, item);
+        withheldItems.push({ kind: item.kind, id: item.id, label: item.label });
+        continue;
+      }
+      if (item.sfId) await sfDelete(cfg.sfObjectFor(item), item.sfId);
+      await cfg.finalize(commit, item);
+      purged++;
+    } catch (e) {
+      failed++;
+      errors.push({ kind: item.kind, id: item.id, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return { live: true, due: due.length, purged, failed, withheld: withheldItems.length, errors, withheldItems };
+}
+
+/** Finalize a purged row: clear the pending-delete window (keep `deleted_at` — stays gone) + audit, one atomic
+ *  idempotent mutation (0-row no-op if already finalized). `table` differs by kind (truck/trailer / unit_contact). */
+async function finalizeRow(commit: CommitWithEvent, item: PurgeItem, table: string, resourceType: string, sfObject: string): Promise<void> {
+  await commit(
+    { source: "app", resourceType, resourceId: item.id, action: "record.purge", actor: { label: item.deletedBy ?? "system" }, changes: [], metadata: { name: item.label, sfId: item.sfId, sfObject } },
+    {
+      text: `UPDATE fcr_core.${table}
+                SET pending_delete_at = NULL, pending_delete_by = NULL, pending_delete_purge_at = NULL, updated_at = NOW()
+              WHERE id = $1 AND pending_delete_at IS NOT NULL`,
+      params: [item.id],
+    },
+  );
+}
+
+/** Re-open the recovery window for a WITHHELD row: push `pending_delete_purge_at` back to NOW()+window so the row
+ *  stays restorable (restore* + listPendingDeletes both bound on purge_at > NOW()) and the purge retries after the
+ *  new window — instead of rotting past-due and becoming un-restorable + invisible (#542 r1). Guarded on
+ *  `pending_delete_at IS NOT NULL` + past-due so it only ever touches a genuinely-withheld row and is idempotent. */
+async function rescheduleRow(commit: CommitWithEvent, item: PurgeItem, table: string, resourceType: string): Promise<void> {
+  await commit(
+    { source: "app", resourceType, resourceId: item.id, action: "record.purge.withheld", actor: { label: item.deletedBy ?? "system" }, changes: [], metadata: { name: item.label, recoveryWindowDays: RECOVERY_WINDOW_DAYS } },
+    {
+      text: `UPDATE fcr_core.${table}
+                SET pending_delete_purge_at = NOW() + ($2 || ' days')::interval, updated_at = NOW()
+              WHERE id = $1 AND pending_delete_at IS NOT NULL AND pending_delete_purge_at <= NOW()`,
+      params: [item.id, String(RECOVERY_WINDOW_DAYS)],
+    },
+  );
+}
+
+/** Purge UNITS (truck/trailer): withhold on a live SF back-order part (master-detail → DELETE would cascade). */
+export async function purgeDueUnits(sfDelete: SfDelete, sfHasChildren: SfHasChildren, commit: CommitWithEvent, client: Queryable, opts: { live: boolean }): Promise<PurgeSummary> {
+  return purgeDue(sfDelete, commit, client, opts, {
+    loadDue: async (c) => {
+      const { rows } = await c.query<{ kind: UnitKind; id: string; sf_id: string | null; sf_name: string | null; pending_delete_by: string | null }>(
+        `SELECT 'truck'::text AS kind, id, sf_id, sf_name, pending_delete_by
+           FROM fcr_core.truck   WHERE pending_delete_at IS NOT NULL AND pending_delete_purge_at <= NOW()
+         UNION ALL
+         SELECT 'trailer'::text, id, sf_id, sf_name, pending_delete_by
+           FROM fcr_core.trailer WHERE pending_delete_at IS NOT NULL AND pending_delete_purge_at <= NOW()`,
+      );
+      return rows.map((r) => ({ kind: r.kind, id: r.id, sfId: r.sf_id, label: r.sf_name, deletedBy: r.pending_delete_by }));
+    },
+    sfObjectFor: (i) => SF_OBJECT[i.kind as UnitKind],
+    shouldWithhold: (i) => (i.sfId ? sfHasChildren(i.kind as UnitKind, i.sfId) : Promise.resolve(false)),
+    finalize: (commit, i) => finalizeRow(commit, i, i.kind, i.kind, SF_OBJECT[i.kind as UnitKind]),
+    reschedule: (commit, i) => rescheduleRow(commit, i, i.kind, i.kind),
+  });
+}
+
+/** Purge CONTACTS: before the DELETE, re-check SF that no unit still references the contact (the reassignment's
+ *  push is async) and withhold if so — truck/trailer is the complete restrictedDelete set (verified, see header). */
+export async function purgeDueContacts(sfDelete: SfDelete, sfContactReferenced: SfContactReferenced, commit: CommitWithEvent, client: Queryable, opts: { live: boolean }): Promise<PurgeSummary> {
+  return purgeDue(sfDelete, commit, client, opts, {
+    loadDue: async (c) => {
+      const { rows } = await c.query<{ id: string; sf_id: string | null; sf_name: string | null; pending_delete_by: string | null }>(
+        `SELECT id, sf_id, sf_name, pending_delete_by FROM fcr_core.unit_contact
+          WHERE pending_delete_at IS NOT NULL AND pending_delete_purge_at <= NOW()`,
+      );
+      return rows.map((r) => ({ kind: "contact" as const, id: r.id, sfId: r.sf_id, label: r.sf_name, deletedBy: r.pending_delete_by }));
+    },
+    sfObjectFor: () => SF_CONTACT_OBJECT,
+    shouldWithhold: (i) => (i.sfId ? sfContactReferenced(i.sfId) : Promise.resolve(false)),
+    finalize: (commit, i) => finalizeRow(commit, i, "unit_contact", "unit_contact", SF_CONTACT_OBJECT),
+    reschedule: (commit, i) => rescheduleRow(commit, i, "unit_contact", "unit_contact"),
+  });
+}
+
+/** Purge CUSTOMERS: before the account DELETE, re-check SF that no truck/trailer/contact still references the
+ *  customer (the app blocks children at delete time, but the forward sync can create one in the 30-day window)
+ *  and withhold if so — the account DELETE would otherwise restrict (truck), orphan (trailer), or irreversibly
+ *  cascade-delete (contact). Truck/Trailer/Contact is the complete FCR child set (verified, see header). */
+export async function purgeDueCustomers(sfDelete: SfDelete, sfCustomerHasChildren: SfCustomerHasChildren, commit: CommitWithEvent, client: Queryable, opts: { live: boolean }): Promise<PurgeSummary> {
+  return purgeDue(sfDelete, commit, client, opts, {
+    loadDue: async (c) => {
+      const { rows } = await c.query<{ id: string; sf_id: string | null; sf_name: string | null; pending_delete_by: string | null }>(
+        `SELECT id, sf_id, sf_name, pending_delete_by FROM fcr_core.customer
+          WHERE pending_delete_at IS NOT NULL AND pending_delete_purge_at <= NOW()`,
+      );
+      return rows.map((r) => ({ kind: "customer" as const, id: r.id, sfId: r.sf_id, label: r.sf_name, deletedBy: r.pending_delete_by }));
+    },
+    sfObjectFor: () => SF_CUSTOMER_OBJECT,
+    shouldWithhold: (i) => (i.sfId ? sfCustomerHasChildren(i.sfId) : Promise.resolve(false)),
+    finalize: (commit, i) => finalizeRow(commit, i, "customer", "customer", SF_CUSTOMER_OBJECT),
+    reschedule: (commit, i) => rescheduleRow(commit, i, "customer", "customer"),
+  });
+}
+
+// ─── Restore list ────────────────────────────────────────────────────────────────────────────────────────────
+
+export type PendingDeleteRow = {
+  kind: DeletableKind;
+  id: string;
+  /** For a contact restore: its sf_id + customer (the restore action needs both); null for units. */
+  sfId: string | null;
+  customerSfId: string | null;
+  unitNumber: string | null;
+  deletedBy: string | null;
+  deletedAt: string;
+  purgeAt: string | null;
+};
+
+/** Units AND contacts currently soft-deleted and still inside their recovery window (pending, not yet purged) —
+ *  for the Deleted-Records restore list. Dates cast ::text to dodge the Neon date-hydration trap. */
+export async function listPendingDeletes(client: Queryable): Promise<PendingDeleteRow[]> {
+  const { rows } = await client.query<{ kind: DeletableKind; id: string; sf_id: string | null; cust: string | null; sf_name: string | null; pending_delete_by: string | null; deleted_at: string; purge_at: string | null }>(
+    // Bound on purge_at > NOW(): a past-due row is being purged (or withheld) and is NO LONGER restorable, so it
+    // must not appear here (#539 r1 — it would otherwise list with a past "removed on" date and race the purge).
+    // restoreUnit/restoreContact carry the SAME bound.
+    `SELECT 'truck'::text AS kind, id, NULL::text AS sf_id, NULL::text AS cust, sf_name, pending_delete_by,
+            pending_delete_at::text AS deleted_at, pending_delete_purge_at::text AS purge_at
+       FROM fcr_core.truck   WHERE pending_delete_at IS NOT NULL AND pending_delete_purge_at > NOW()
+     UNION ALL
+     SELECT 'trailer'::text, id, NULL, NULL, sf_name, pending_delete_by,
+            pending_delete_at::text, pending_delete_purge_at::text
+       FROM fcr_core.trailer WHERE pending_delete_at IS NOT NULL AND pending_delete_purge_at > NOW()
+     UNION ALL
+     SELECT 'contact'::text, id, sf_id, fcr_collision_account, sf_name, pending_delete_by,
+            pending_delete_at::text, pending_delete_purge_at::text
+       FROM fcr_core.unit_contact WHERE pending_delete_at IS NOT NULL AND pending_delete_purge_at > NOW()
+     UNION ALL
+     SELECT 'customer'::text, id, sf_id, NULL, sf_name, pending_delete_by,
+            pending_delete_at::text, pending_delete_purge_at::text
+       FROM fcr_core.customer WHERE pending_delete_at IS NOT NULL AND pending_delete_purge_at > NOW()
+     ORDER BY deleted_at DESC`,
+  );
+  return rows.map((r) => ({
+    kind: r.kind,
+    id: r.id,
+    sfId: r.sf_id,
+    customerSfId: r.cust,
+    unitNumber: r.sf_name,
+    deletedBy: r.pending_delete_by,
+    deletedAt: r.deleted_at,
+    purgeAt: r.purge_at,
+  }));
+}
