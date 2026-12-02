@@ -1,16 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { purgeDueUnits, purgeDueContacts, listPendingDeletes, SF_OBJECT, SF_CONTACT_OBJECT, type SfDelete, type SfHasChildren, type SfContactReferenced } from "./purge.js";
-import type { Queryable, CommitWithEvent } from "./delete.js";
+import type { Queryable } from "./delete.js";
+import { fakeClient, makeCommit as commit } from "./test-support.js";
 
-function fakeClient(routes: [string, Record<string, unknown>[]][]): Queryable {
-  return {
-    query: (async (text: string) => {
-      for (const [needle, rows] of routes) if (text.includes(needle)) return { rows };
-      return { rows: [] };
-    }) as Queryable["query"],
-  };
-}
-const commit = () => vi.fn<CommitWithEvent>(async () => ({ correlationId: "c" }));
 const DUE = "pending_delete_purge_at <= NOW()"; // the loadDueUnits query
 const okSf = (): SfDelete => vi.fn(async () => {});
 const noChildren = (): SfHasChildren => vi.fn(async () => false);

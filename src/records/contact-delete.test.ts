@@ -1,16 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { softDeleteContact, restoreContact, findContactReferences, listCustomerContacts, type ReassignUnitContact } from "./contact-delete.js";
-import type { Queryable, CommitWithEvent } from "./delete.js";
+import type { Queryable } from "./delete.js";
+import { fakeClient, makeCommit as commit } from "./test-support.js";
 
-function fakeClient(routes: [string, Record<string, unknown>[]][]): Queryable {
-  return {
-    query: (async (text: string) => {
-      for (const [needle, rows] of routes) if (text.includes(needle)) return { rows };
-      return { rows: [] };
-    }) as Queryable["query"],
-  };
-}
-const commit = () => vi.fn<CommitWithEvent>(async () => ({ correlationId: "c" }));
 const okReassign = (): ReassignUnitContact => vi.fn(async () => ({ ok: true }));
 const REFS = "fcr_collision_contacts = $1"; // findContactReferences query
 const PRE = "SELECT sf_name FROM fcr_core.unit_contact WHERE sf_id = $1 AND deleted_at IS NULL";

@@ -90,6 +90,11 @@ function blockerSources(kind, unitPh, kindPh) {
  * clean unit, safe to delete). Built from `blockerSources`, so it enumerates exactly what the UPDATE guard does.
  */
 export async function unitDeleteBlockers(client, kind, unitId) {
+    // Library-boundary guard: `kind` is interpolated into table identifiers (which can't be parameterised), so a
+    // consumer forwarding an untrusted value must never reach the SQL. Fail CLOSED by throwing — returning [] here
+    // would read as "clean, safe to delete" on an irreversible path. TS callers passing a UnitKind never hit this.
+    if (!isUnitKind(kind))
+        throw new Error(`unitDeleteBlockers: invalid unit kind ${JSON.stringify(kind)}`);
     return countBlockers(client, blockerSources(kind, "$1", "$2"), [unitId, kind]);
 }
 /** Days a deleted unit stays recoverable before the purge job performs the real SF delete (decision ④). */
@@ -103,6 +108,9 @@ export const RECOVERY_WINDOW_DAYS = 30;
  * `not_found`/`blocked` when the guarded UPDATE matched nothing. `commit` + `client` are injected (pool() in app).
  */
 export async function softDeleteUnit(commit, client, args) {
+    // Library-boundary guard (see unitDeleteBlockers): refuse an invalid kind before any identifier interpolation.
+    if (!isUnitKind(args.kind))
+        return { ok: false, reason: "not_found" };
     const blockers = await unitDeleteBlockers(client, args.kind, args.unitId);
     if (blockers.length > 0)
         return { ok: false, reason: "blocked", blockers };
@@ -147,6 +155,9 @@ export async function softDeleteUnit(commit, client, args) {
  * stay hidden. Clears the hide + the whole pending-delete window. Audited.
  */
 export async function restoreUnit(commit, client, args) {
+    // Library-boundary guard (see unitDeleteBlockers): refuse an invalid kind before any identifier interpolation.
+    if (!isUnitKind(args.kind))
+        return { ok: false };
     const { rows: pre } = await client.query(
     // Also bounded on purge_at > NOW(): a past-due unit is being purged (SF delete in flight) and must NOT be
     // restorable — otherwise a restore could resurrect a unit whose SF record is already gone (#539 r1).

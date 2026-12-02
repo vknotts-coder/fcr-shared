@@ -1,16 +1,8 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { softDeleteCustomer, restoreCustomer, customerDeleteBlockers } from "./customer-delete.js";
-import type { Queryable, CommitWithEvent } from "./delete.js";
+import type { Queryable } from "./delete.js";
+import { fakeClient, makeCommit as commit } from "./test-support.js";
 
-function fakeClient(routes: [string, Record<string, unknown>[]][]): Queryable {
-  return {
-    query: (async (text: string) => {
-      for (const [needle, rows] of routes) if (text.includes(needle)) return { rows };
-      return { rows: [] };
-    }) as Queryable["query"],
-  };
-}
-const commit = () => vi.fn<CommitWithEvent>(async () => ({ correlationId: "c" }));
 const BLOCKERS = "WITH b AS";
 const PRE = "SELECT id, sf_name FROM fcr_core.customer WHERE sf_id = $1 AND deleted_at IS NULL";
 const POST = "pending_delete_at::text";

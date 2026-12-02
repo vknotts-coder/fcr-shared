@@ -1,22 +1,8 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
-import { softDeleteUnit, restoreUnit, unitDeleteBlockers, isUnitKind, RECOVERY_WINDOW_DAYS, type Queryable, type CommitWithEvent } from "./delete.js";
+import { describe, it, expect, afterEach } from "vitest";
+import { softDeleteUnit, restoreUnit, unitDeleteBlockers, isUnitKind, RECOVERY_WINDOW_DAYS, type Queryable } from "./delete.js";
 import { canDeleteRecords, recordDeleteUsers } from "./flags.js";
+import { fakeClient, makeCommit as okCommit } from "./test-support.js";
 
-// A fake Queryable that routes by a substring of the SQL to a canned rows result (first match wins) and records
-// every query text so a test can assert what was asked.
-function fakeClient(routes: [string, Record<string, unknown>[]][]): Queryable & { texts: string[] } {
-  const texts: string[] = [];
-  return {
-    texts,
-    query: (async (text: string) => {
-      texts.push(text);
-      for (const [needle, rows] of routes) if (text.includes(needle)) return { rows };
-      return { rows: [] };
-    }) as Queryable["query"],
-  };
-}
-
-const okCommit = () => vi.fn<CommitWithEvent>(async () => ({ correlationId: "c" }));
 const PRE = "sf_name FROM fcr_core.truck WHERE id = $1 AND deleted_at IS NULL";
 const POST = "pending_delete_at::text";
 
@@ -115,6 +101,31 @@ describe("softDeleteUnit", () => {
     };
     const r = await softDeleteUnit(commit, client, { kind: "truck", unitId: "u1", actorLabel: "Van" });
     expect(r).toEqual({ ok: false, reason: "blocked", blockers: [{ label: "charges", count: 1 }] });
+  });
+});
+
+describe("library-boundary kind guard (#70 review #1)", () => {
+  // A shared @fcr/core consumer could forward an untrusted `kind` into these functions; the guard must refuse
+  // before `kind` is interpolated into a table identifier. Fail-closed: unit ops return a failure variant,
+  // unitDeleteBlockers THROWS (an empty list would read as "clean, safe to delete" on an irreversible path).
+  it("softDeleteUnit returns not_found for an invalid kind and never queries", async () => {
+    const commit = okCommit();
+    const client = fakeClient([]);
+    const r = await softDeleteUnit(commit, client, { kind: "customer" as never, unitId: "u1", actorLabel: "Van" });
+    expect(r).toEqual({ ok: false, reason: "not_found" });
+    expect(client.texts).toHaveLength(0);
+    expect(commit).not.toHaveBeenCalled();
+  });
+  it("restoreUnit returns {ok:false} for an invalid kind and never queries", async () => {
+    const commit = okCommit();
+    const client = fakeClient([]);
+    const r = await restoreUnit(commit, client, { kind: "'; DROP" as never, unitId: "u1", actorLabel: "Van" });
+    expect(r).toEqual({ ok: false });
+    expect(client.texts).toHaveLength(0);
+    expect(commit).not.toHaveBeenCalled();
+  });
+  it("unitDeleteBlockers THROWS on an invalid kind (never returns an empty = deletable list)", async () => {
+    await expect(unitDeleteBlockers(fakeClient([]), "truckx" as never, "u1")).rejects.toThrow(/invalid unit kind/);
   });
 });
 
