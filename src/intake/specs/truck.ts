@@ -74,6 +74,14 @@ export const TRUCK_FORM_FIELDS: FormField[] = [
   { column: "shop", label: "Shop", section: "information", input: "select", options: ["", ...SHOPS] },
   { column: "sales_team", label: "Sales Team", section: "information", input: "select", options: ["", ...SALES_TEAMS] },
   { column: "estimator_name", label: "Estimator", section: "information", input: "select", options: ["", ...ESTIMATOR_NAMES] },
+  // Actual Delivery Date (Actual_Delivery_Date__c) — the date a unit was actually delivered / picked up by the
+  // customer. Normally stamped by the dispatch driver-run completion write-back, but a CUSTOMER-PICKUP unit
+  // never gets a driver run, so it must be settable in-app (fcr-estimating #133, Jordan 2026-12-02). Making it a
+  // form field lets updateUnit write it and record it in dispatch_dirty_cols for a field-scoped Core→SF
+  // reverse-sync (fcr-dispatch TRUCK_EDIT_COLS carries it; the schedule write-back already proves the
+  // integration user's FLS on Actual_Delivery_Date__c). Apps that don't want it on their generic edit grid
+  // exclude it locally (as fcr-estimating does, surfacing it only via the dedicated Mark Delivered control).
+  { column: "actual_delivery_date", label: "Actual Delivery Date", section: "information", input: "date" },
   // Incoming Transportation
   { column: "notify_date", label: "Notify Date", section: "incoming_transport", input: "date" },
   { column: "pickup_location_name", label: "Pickup Location", section: "incoming_transport", input: "text" },
