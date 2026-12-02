@@ -26,7 +26,9 @@ describe("customerDeleteBlockers", () => {
     // #51 CRITICAL: children match the sf_id OR the customer's UUID (resolved via subquery), not sf_id alone —
     // else a UUID-linked child (intake-created, sf_id not yet stamped) is invisible and the delete orphans it.
     expect(captured).toContain("SELECT id::text FROM fcr_core.customer WHERE sf_id =");
-    expect(captured).toContain("fcr_collision_customer = $1 OR fcr_collision_customer =");
+    // set-membership (IN), not a scalar `= (SELECT …)` — sf_id isn't unique, so a scalar subquery could throw
+    // "more than one row" and abort the whole delete (#73 review). IN tolerates 0/1/many.
+    expect(captured).toContain("fcr_collision_customer = $1 OR fcr_collision_customer IN (SELECT id::text");
     void c;
   });
 });
