@@ -71,8 +71,10 @@ export const TRUCK_FORM_FIELDS = [
     // customer. Normally stamped by the dispatch driver-run completion write-back, but a CUSTOMER-PICKUP unit
     // never gets a driver run, so it must be settable in-app (fcr-estimating #133, Jordan 2026-12-02). Making it a
     // form field lets updateUnit write it and record it in dispatch_dirty_cols for a field-scoped Core→SF
-    // reverse-sync (fcr-dispatch TRUCK_EDIT_COLS carries it; the schedule write-back already proves the
-    // integration user's FLS on Actual_Delivery_Date__c). Apps that don't want it on their generic edit grid
+    // reverse-sync. The field is already a DISPATCH_COLS.truck member in fcr-dispatch's reverse-sync, so once a
+    // dirty col, it pushes Core→SF with no dispatch change; the integration user's FLS on Actual_Delivery_Date__c
+    // is proven by the existing dispatch drivers/mark-delivered.ts flow that writes that same SF field today (NOT
+    // the schedule write-back, which by design excludes it). Apps that don't want it on their generic edit grid
     // exclude it locally (as fcr-estimating does, surfacing it only via the dedicated Mark Delivered control).
     { column: "actual_delivery_date", label: "Actual Delivery Date", section: "information", input: "date" },
     // Incoming Transportation
