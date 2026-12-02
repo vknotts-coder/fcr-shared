@@ -107,11 +107,12 @@ describe("authenticateOffice", () => {
     expect(writes).toHaveLength(0);
   });
 
-  it("excludes password-less PLACEHOLDER rows from the store SELECT (RBAC-only accounts never match)", async () => {
+  it("issues the store account SELECT with the password_hash IS NOT NULL guard (predicate pin)", async () => {
     // Regression guard (2026-12-02): a placeholder office row (RBAC grants, no password_hash) must be invisible
     // to the store so it falls to the decoy/no-row path — never matched, so `active` can stay TRUE for RBAC
-    // without the store spending a null-hash verify and locking the row. The predicate is enforced in SQL
-    // (the fake pool does not evaluate WHERE), so pin it on the issued SELECT text.
+    // without the store spending a null-hash verify and locking the row. This test PINS THE PREDICATE on the
+    // issued SELECT text only; the fake pool does not evaluate WHERE, so actual row exclusion is proven by the
+    // CoW runtime harness, not here.
     const { pool } = fakePool({ account: await officeRow() });
     const seen: string[] = [];
     const spy = { async query<T>(text: string, params?: unknown[]) { seen.push(text); return pool.query<T>(text, params); } };
