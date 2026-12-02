@@ -133,7 +133,15 @@ export async function authenticateOffice(pool, args) {
             locked_until::text AS locked_until
        FROM fcr_core.account
       WHERE lower(username) = lower($1) AND kind = 'office'
-        AND active = TRUE AND deleted_at IS NULL`, [username]);
+        AND active = TRUE AND deleted_at IS NULL
+        -- A password-less row is a PLACEHOLDER, never a store-login account: it exists only to carry RBAC
+        -- grants (loadPrincipalGrants reads it) or as a not-yet-provisioned seat. It must be invisible to the
+        -- store SELECT so it falls to the decoy/no-row path instead of matching, spending a verify against a
+        -- null hash, and racking up failed_attempts/lockout on a row no one can actually log in as. This also
+        -- DECOUPLES store-eligibility from account.active: deactivating such a row to keep it off the store
+        -- used to ALSO strip its RBAC grants in every app (account.active gates both), which locked Van and
+        -- Robert out of all 13 apps on 2026-12-02. Gating the store on password_hash lets it stay active for RBAC.
+        AND password_hash IS NOT NULL`, [username]);
     const acct = rows[0];
     // Default-deny: unknown username is "invalid" (do NOT leak existence). Spend a decoy verify so the no-row
     // path takes ~the same time as a real one, then emit the audit event (account_id null) and return — the
