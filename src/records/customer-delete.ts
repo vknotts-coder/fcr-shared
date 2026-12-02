@@ -34,10 +34,25 @@ import { RECOVERY_WINDOW_DAYS, countBlockers, blockerGuard } from "./delete.js";
  * A new customer-referencing column MUST be added here (the enumeration test pins the known set).
  */
 function blockerSources(custPh: string): BlockerSource[] {
+  // ⚠ DUAL KEY (fcr-sales #51 review, CRITICAL): a customer's children link to it by EITHER the customer's
+  // Salesforce id OR — for intake-created rows whose customer has no sf_id yet, and which are NOT rewritten
+  // when reverse-sync later stamps one — the customer's internal row UUID. The consuming apps attach/render
+  // children on exactly that dual key (e.g. fcr-sales `fetchCustomerDetail`: fcr_collision_customer = ANY[sf_id,
+  // id]). Matching ONLY on sf_id here would compute ZERO blockers for a customer whose children are UUID-linked,
+  // letting the delete orphan live children. So each child source matches the sf_id OR the customer's UUID,
+  // resolved from the sf_id via a scalar subquery (keeps the single `custPh` = sf_id parameter — no signature
+  // change, so every consumer gets the fix on repin). photo_estimate.customer_sf_id is a denormalized sf_id-only
+  // column (never UUID-linked), so it stays single-key.
+  //   Set-membership (IN) rather than a scalar `= (SELECT …)`: fcr_core.customer.sf_id IS unique
+  //   (constraint customer_sf_id_key, fcr_core.schema.sql — verified 2026-12-02), so a scalar subquery would
+  //   also resolve at most one row and would not throw. IN is used purely as the obviously-safe, zero-match-
+  //   tolerant form — if the sf_id resolves no customer row, or a child is only sf_id-linked, it simply adds no
+  //   match — rather than relying on the uniqueness guarantee at the call site.
+  const custUuidIn = `IN (SELECT id::text FROM fcr_core.customer WHERE sf_id = ${custPh})`;
   return [
-    { label: "trucks", from: "fcr_core.truck", where: `fcr_collision_customer = ${custPh} AND deleted_at IS NULL AND is_test = false` },
-    { label: "trailers", from: "fcr_core.trailer", where: `fcr_collision_account = ${custPh} AND deleted_at IS NULL AND is_test = false` },
-    { label: "contacts", from: "fcr_core.unit_contact", where: `fcr_collision_account = ${custPh} AND deleted_at IS NULL AND is_test = false` },
+    { label: "trucks", from: "fcr_core.truck", where: `(fcr_collision_customer = ${custPh} OR fcr_collision_customer ${custUuidIn}) AND deleted_at IS NULL AND is_test = false` },
+    { label: "trailers", from: "fcr_core.trailer", where: `(fcr_collision_account = ${custPh} OR fcr_collision_account ${custUuidIn}) AND deleted_at IS NULL AND is_test = false` },
+    { label: "contacts", from: "fcr_core.unit_contact", where: `(fcr_collision_account = ${custPh} OR fcr_collision_account ${custUuidIn}) AND deleted_at IS NULL AND is_test = false` },
     { label: "photo estimates", from: "fcr_core.photo_estimate", where: `customer_sf_id = ${custPh} AND deleted_at IS NULL` },
   ];
 }
