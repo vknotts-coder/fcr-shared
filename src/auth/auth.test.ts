@@ -107,6 +107,20 @@ describe("authenticateOffice", () => {
     expect(writes).toHaveLength(0);
   });
 
+  it("issues the store account SELECT with the password_hash IS NOT NULL guard (predicate pin)", async () => {
+    // Regression guard (2026-12-02): a placeholder office row (RBAC grants, no password_hash) must be invisible
+    // to the store so it falls to the decoy/no-row path — never matched, so `active` can stay TRUE for RBAC
+    // without the store spending a null-hash verify and locking the row. This test PINS THE PREDICATE on the
+    // issued SELECT text only; the fake pool does not evaluate WHERE, so actual row exclusion is proven by the
+    // CoW runtime harness, not here.
+    const { pool } = fakePool({ account: await officeRow() });
+    const seen: string[] = [];
+    const spy = { async query<T>(text: string, params?: unknown[]) { seen.push(text); return pool.query<T>(text, params); } };
+    await authenticateOffice(spy as typeof pool, { username: "placeholder", password: "x", appKey: "dispatch" });
+    const accountSelect = seen.find((t) => t.includes("FROM fcr_core.account") && t.includes("SELECT"));
+    expect(accountSelect).toContain("password_hash IS NOT NULL");
+  });
+
   it("returns invalid on a wrong password and increments failed_attempts atomically (SQL-side)", async () => {
     const { pool, writes } = fakePool({ account: await officeRow({ failed_attempts: 2 }), hasAccess: true });
     const r = await authenticateOffice(pool, { username: "amanda", password: "WRONG", appKey: "dispatch" });
