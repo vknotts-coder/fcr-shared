@@ -173,6 +173,19 @@ describe("VIN length validation (varchar 17 — no 500)", () => {
     expect(byCol.get("license_tag")).toMatchObject({ section: "estimate", input: "select", options: ["", "Yes", "No"] });
     expect(byCol.get("revised_esimate_date")).toMatchObject({ section: "estimate", input: "date" });
     expect(TRUCK_DATE_COLS.has("revised_esimate_date")).toBe(true);
+    // actual_delivery_date (#133) — same pair invariant: an input:"date" field MUST be in TRUCK_DATE_COLS so
+    // coerceField normalizes it to YYYY-MM-DD-or-null (else a non-ISO value writes verbatim and breaks the
+    // Core→SF reverse-sync this field exists for).
+    expect(byCol.get("actual_delivery_date")).toMatchObject({ section: "information", input: "date" });
+    expect(TRUCK_DATE_COLS.has("actual_delivery_date")).toBe(true);
+  });
+
+  it("every input:\"date\" truck form field is a TRUCK_DATE_COLS member (coercion pair invariant)", () => {
+    for (const f of truckSpec.formFields) {
+      if (f.input === "date") {
+        expect(TRUCK_DATE_COLS.has(f.column), `${f.column} is input:"date" but missing from TRUCK_DATE_COLS`).toBe(true);
+      }
+    }
   });
   it("truck: Awaiting-Pickup-needs-address still fires when the coupling is newly violated", () => {
     const addrErr = (state: Record<string, unknown>, opts: { isNew?: boolean; before?: Record<string, unknown> }) =>

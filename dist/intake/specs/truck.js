@@ -47,6 +47,7 @@ export const TRUCK_DATE_COLS = new Set([
     "notify_date", "status_date",
     "estimate_sent_date", "estimate_completed", "estimate_approved", "estimate_finalized",
     "revised_esimate_date",
+    "actual_delivery_date",
 ]);
 // `rework` is a real boolean column edited via a Yes/No <select>; coerced to true/false/null (blank) so the
 // value binds to the boolean column (mirrors TRAILER_BOOL_COLS). Added with the billing section (epic #28 B).
