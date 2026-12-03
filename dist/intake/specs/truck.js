@@ -86,6 +86,17 @@ export const TRUCK_FORM_FIELDS = [
     { column: "pickup_zip_code", label: "Pickup ZIP", section: "incoming_transport", input: "text" },
     { column: "pickup_tow_drive", label: "Pickup Mode", section: "incoming_transport", input: "select", options: ["", ...PICKUP_MODES] },
     { column: "pickup_notes", label: "Pickup Notes", section: "incoming_transport", input: "textarea" },
+    // Outgoing Transportation — the DELIVERY location (#537). Sales enters these on the record page; saving a
+    // delivery address auto-moves a "Complete" truck to "Awaiting Delivery" (fcr-sales decideAwaitingDeliveryMove)
+    // so dispatch can schedule it. These columns already reverse-sync Core→SF (dispatch TRUCK_EDIT_COLS). The
+    // dispatch intake (+ New Unit) form excludes this section — delivery isn't known at pickup time.
+    { column: "delivery_location_name", label: "Delivery Location", section: "outgoing_transport", input: "text" },
+    { column: "delivery_street_address", label: "Delivery Address", section: "outgoing_transport", input: "text" },
+    { column: "delivery_city", label: "Delivery City", section: "outgoing_transport", input: "text" },
+    { column: "delivery_state", label: "Delivery State", section: "outgoing_transport", input: "select", options: ["", ...US_STATES] },
+    { column: "delivery_zip_code", label: "Delivery ZIP", section: "outgoing_transport", input: "text" },
+    { column: "delivery_tow_drive", label: "Delivery Mode", section: "outgoing_transport", input: "select", options: ["", ...PICKUP_MODES] },
+    { column: "delivery_notes", label: "Delivery Notes", section: "outgoing_transport", input: "textarea" },
     // Invoice / Rework — SF-parity invoice numbers + the rework flag + rework notes, in the SF page-layout
     // sections. These reverse-sync Core→SF field-scoped via fcr-dispatch TRUCK_EDIT_COLS (invoice_1-4 + rework
     // added in #391; rework_notes added in the manager S2.1 slice → Rework_Notes__c); updateUnit records
