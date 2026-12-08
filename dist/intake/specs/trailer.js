@@ -126,6 +126,14 @@ const STATUS_TO_DATE = {
     Estimating: "estimate_start_date",
     "Awaiting Approval": "estimate_completed_date",
     Approved: "estimate_approved_date",
+    // Stamp All Parts Received when the status is set to "Parts Received" (if the date is still blank). In
+    // Salesforce this date is stamped by a back-order-parts rollup, so a trailer whose parts were short
+    // lead-time — ordered outside the app, no Back Order Parts record — never got the date and so never
+    // surfaced on the Scheduling queue (which requires it). Stamping on the status change itself makes the
+    // date reflect ALL parts received, back-ordered or not. Deliberately NOT added to DATE_TO_STATUS: a
+    // manually-keyed parts date must not auto-advance status (the parts flow is independent of the status
+    // ladder, same as parts_eta — both are absent from DATE_TO_STATUS by design).
+    "Parts Received": "all_parts_received_date_stamped",
     "Repair in Progress": "repair_start_date",
     "Repair Complete": "repair_completion_date",
     "Delivery Dispatch": "delivery_dispatch_date",
