@@ -57,6 +57,24 @@ describe("trailer status engine (create seed)", () => {
     expect(r.derived.status).toBe("Received");
     expect(r.derived.status_date).toBe(TODAY);
   });
+  it("manual status → Parts Received stamps All Parts Received date (short-lead-time / no back-order parts)", () => {
+    const r = applyTrailerStatusEngine({ status: "Approved" }, { status: "Parts Received" }, { today: TODAY });
+    expect(r.derived.status).toBe("Parts Received");
+    expect(r.derived.all_parts_received_date_stamped).toBe(TODAY);
+  });
+  it("Parts Received does not overwrite an existing All Parts Received date", () => {
+    const r = applyTrailerStatusEngine(
+      { status: "Approved", all_parts_received_date_stamped: "2026-02-02" },
+      { status: "Parts Received" },
+      { today: TODAY },
+    );
+    expect(r.derived.status).toBe("Parts Received");
+    expect(r.derived.all_parts_received_date_stamped).toBeUndefined(); // existing date kept
+  });
+  it("keying the All Parts Received date does NOT auto-advance status (parts flow is off the ladder)", () => {
+    const r = applyTrailerStatusEngine({ status: "Approved" }, { all_parts_received_date_stamped: TODAY }, { today: TODAY });
+    expect(r.derived.status).toBeUndefined(); // all_parts_received_date_stamped is intentionally absent from DATE_TO_STATUS
+  });
   it("rework pick renames the unit and sets REWORK", () => {
     const r = applyTrailerStatusEngine({ status: "Repair Complete", sf_name: "T-100" }, { status: "REWORK" }, { today: TODAY });
     expect(r.derived.status).toBe("REWORK");
