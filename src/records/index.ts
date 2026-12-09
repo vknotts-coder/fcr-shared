@@ -65,3 +65,12 @@ export {
   recordDeleteUsers,
   canDeleteRecords,
 } from "./flags.js";
+
+export {
+  type FormLike,
+  type ApproveUnitKind,
+  APPROVED_TRIGGER_BY_TYPE,
+  APPROVED_STATUS,
+  APPROVED_SOURCE_STATUS,
+  decideApprovedMove,
+} from "./approve.js";

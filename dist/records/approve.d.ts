@@ -1,0 +1,34 @@
+/** Minimal structural view of the submitted form — a FormData satisfies it — so this package needs no DOM lib. */
+export type FormLike = {
+    get(key: string): unknown;
+    set(key: string, value: string): void;
+};
+/** DB handle injected by the app (its pool()/sql()), exactly like the sibling record-delete modules. */
+export type Queryable = {
+    query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<{
+        rows: T[];
+    }>;
+};
+export type ApproveUnitKind = "truck" | "trailer";
+/** The estimate-approved DATE column per unit type — the field whose new/changed value means "customer
+ *  approved". Truck uses `estimate_approved`; trailer uses `estimate_approved_date` (both reverse-synced to SF).
+ *  A typed-union key (never caller-controlled text) → the interpolation into SQL below is injection-safe. */
+export declare const APPROVED_TRIGGER_BY_TYPE: Record<ApproveUnitKind, string>;
+/** The status an approved estimate moves the unit INTO, and its only legal source. The spelling matches the
+ *  estimating board lanes AND the SF Status restricted picklist (a reverse-synced mismatch dead-letters). */
+export declare const APPROVED_STATUS = "Approved";
+export declare const APPROVED_SOURCE_STATUS = "Awaiting Approval";
+/**
+ * Decide whether the estimate-approved auto-move fires. When it does, MUTATES `formData` (injects
+ * status="Approved") and returns true; the caller then runs its one atomic updateUnit write and back-fills any
+ * milestones for the persisted status. No-op (returns false, formData untouched) when the flag is off, no
+ * approved date is submitted, the date is unchanged from storage, the unit is missing, or its stored status is
+ * not "Awaiting Approval".
+ */
+export declare function decideApprovedMove(q: Queryable, opts: {
+    type: ApproveUnitKind;
+    id: string;
+    formData: FormLike;
+    live: boolean;
+}): Promise<boolean>;
+//# sourceMappingURL=approve.d.ts.map
