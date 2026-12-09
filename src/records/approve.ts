@@ -25,15 +25,16 @@
 //  - CHANGED-only — fires only when the submitted approved date differs from its stored value (mirrors SF's
 //    IsChanged), so re-saving an unrelated field on a unit that already has the date does not re-move it.
 
+// Reuse the package's shared `Queryable` DB-handle type and `UnitKind` union from the sibling record module,
+// rather than redeclaring them here (package convention — same import the purge/customer/contact modules use).
+import type { Queryable, UnitKind } from "./delete.js";
+
 /** Minimal structural view of the submitted form — a FormData satisfies it — so this package needs no DOM lib. */
 export type FormLike = { get(key: string): unknown; set(key: string, value: string): void };
 
-/** DB handle injected by the app (its pool()/sql()), exactly like the sibling record-delete modules. */
-export type Queryable = {
-  query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<{ rows: T[] }>;
-};
-
-export type ApproveUnitKind = "truck" | "trailer";
+/** The unit types this move applies to — the shared `@fcr/core/records` union (kept as a named alias so the
+ *  public `@fcr/core/records` export name `ApproveUnitKind` is preserved for call sites). */
+export type ApproveUnitKind = UnitKind;
 
 /** The estimate-approved DATE column per unit type — the field whose new/changed value means "customer
  *  approved". Truck uses `estimate_approved`; trailer uses `estimate_approved_date` (both reverse-synced to SF).
