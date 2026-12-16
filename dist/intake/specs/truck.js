@@ -107,6 +107,14 @@ export const TRUCK_FORM_FIELDS = [
     { column: "invoice_2", label: "Invoice #2", section: "invoice", input: "text" },
     { column: "invoice_3", label: "Invoice #3", section: "invoice", input: "text" },
     { column: "invoice_4", label: "Invoice #4", section: "invoice", input: "text" },
+    // epic fcr-sales#86 S2 — cross-app notes the sales record page APPENDS to. invoice_notes (→ manager) and
+    // dispatch_notes (→ dispatch) are already fcr_core.truck columns mapped Core→SF in the dispatch reverse-sync
+    // (invoice_notes in TRUCK_EDIT_COLS → Invoice_Notes__c; dispatch_notes in DISPATCH_COLS → Dispatch_Notes__c).
+    // They were NOT writable form fields, so updateUnit silently dropped them; adding them here lets the ONE shared
+    // write path set + dirty them (sales appends via updateUnit like the approval note). Sections are deliberately
+    // OUTSIDE estimating's {estimate,finalized} edit gate (estimate-cols.ts), so no other app's form changes.
+    { column: "invoice_notes", label: "Invoice Notes", section: "invoice", input: "textarea" },
+    { column: "dispatch_notes", label: "Dispatch Notes", section: "information", input: "textarea" },
     { column: "rework", label: "Rework?", section: "rework", input: "select", options: ["", ...YES_NO] },
     { column: "rework_notes", label: "Rework Notes", section: "rework", input: "textarea" },
     // Estimate Information (epic fcr-estimating#60 S2) — the estimating department's day-to-day edit surface.

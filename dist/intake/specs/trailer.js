@@ -46,6 +46,11 @@ export const TRAILER_FORM_FIELDS = [
     { column: "sales_team", label: "Sales Team", section: "information", input: "select", options: ["", ...SALES_TEAMS] },
     { column: "hours_of_operation", label: "Hours of Operation", section: "information", input: "text" },
     { column: "status_notes", label: "Status Notes", section: "information", input: "textarea" },
+    // epic fcr-sales#86 S2 — the sales record page APPENDS a cross-app "note to dispatch" here. dispatch_notes is
+    // an fcr_core.trailer column (added by migration 202610152000) already mapped Core→SF in the dispatch
+    // reverse-sync (DISPATCH_COLS.trailer → Dispatch_Notes__c). Made a writable form field so the ONE shared
+    // updateUnit write path can set + dirty it. (The trailer "note to estimating" uses status_notes above.)
+    { column: "dispatch_notes", label: "Dispatch Notes", section: "information", input: "textarea" },
     // Incoming Transportation
     { column: "notify_date", label: "Notify Date", section: "incoming_transport", input: "date" },
     { column: "anticipated_arrival_date", label: "Anticipated Arrival", section: "incoming_transport", input: "date" },
