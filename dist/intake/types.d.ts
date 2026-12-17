@@ -32,6 +32,10 @@ export interface DuplicateHit {
     sfName: string | null;
     /** Which key matched — "vin" or "name". */
     matchedOn: "vin" | "name";
+    /** #628 — the matched unit is SOFT-DELETED (in its 30-day recovery window or awaiting purge). The caller
+     *  should offer "restore it" rather than "open it" (its detail page 404s), and warn that re-creating would
+     *  make a duplicate of a record that still exists. A live match leaves this false/undefined. */
+    deleted?: boolean;
 }
 export interface Actor {
     username: string;
