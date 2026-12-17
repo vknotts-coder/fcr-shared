@@ -156,6 +156,74 @@ describe("sortExpr — ORDER BY override (status pipeline-order sort, #1)", () =
     const q = build({ object: "ranked", columns: ["name", "status"], filters: [], sort: { field: "name", dir: "asc" }, summaries: [] });
     expect(q.sql).toContain(`ORDER BY "ranked"."name" ASC`);
   });
+
+  it("multi-sort: ORDER BY emits every key in priority order, comma-joined", () => {
+    const q = build({
+      object: "ranked", columns: ["name", "status"], filters: [], summaries: [],
+      sorts: [{ field: "name", dir: "asc" }, { field: "status", dir: "asc" }],
+    });
+    // name (plain column) first, then status (its sortExpr / domain rank) second — the "group by customer,
+    // then order by status pipeline" shape.
+    expect(q.sql).toContain(
+      `ORDER BY "ranked"."name" ASC, CASE "ranked"."status" WHEN 'open' THEN 0 WHEN 'closed' THEN 1 ELSE 2 END ASC`,
+    );
+  });
+
+  it("multi-sort: each key carries its own direction", () => {
+    const q = build({
+      object: "ranked", columns: ["name", "status"], filters: [], summaries: [],
+      sorts: [{ field: "status", dir: "desc" }, { field: "name", dir: "asc" }],
+    });
+    expect(q.sql).toContain(
+      `ORDER BY CASE "ranked"."status" WHEN 'open' THEN 0 WHEN 'closed' THEN 1 ELSE 2 END DESC, "ranked"."name" ASC`,
+    );
+  });
+
+  it("multi-sort supersedes the single `sort` when both are present", () => {
+    const q = build({
+      object: "ranked", columns: ["name", "status"], filters: [], summaries: [],
+      sort: { field: "name", dir: "desc" },
+      sorts: [{ field: "status", dir: "asc" }],
+    });
+    expect(q.sql).toContain(`ORDER BY CASE "ranked"."status"`);
+    expect(q.sql).not.toMatch(/ORDER BY "ranked"\."name"/);
+  });
+
+  it("rejects a multi-sort key that is not a selected column (FLS floor, per key)", () => {
+    const v = validateReport(
+      { object: "ranked", columns: ["name"], filters: [], summaries: [], sorts: [{ field: "name", dir: "asc" }, { field: "status", dir: "asc" }] },
+      admin, rcat,
+    );
+    expect(v.ok).toBe(false);
+    if (!v.ok) expect(v.errors.join("; ")).toContain("sort field must be a selected column: status");
+  });
+
+  it("dedupes multi-sort keys by field (keep first), so a repeated field is one ORDER BY term", () => {
+    const q = build({
+      object: "ranked", columns: ["name", "status"], filters: [], summaries: [],
+      sorts: [{ field: "name", dir: "asc" }, { field: "name", dir: "desc" }],
+    });
+    expect(q.sql).toContain(`ORDER BY "ranked"."name" ASC`);
+    expect(q.sql).not.toMatch(/ORDER BY "ranked"\."name" ASC, "ranked"\."name"/);
+  });
+
+  it("a non-empty `sorts` supersedes `sort` in validation too (a stale single sort can't reject the def)", () => {
+    // `sort` names a column that is NOT selected; normally that rejects — but `sorts` supersedes it.
+    const v = validateReport(
+      { object: "ranked", columns: ["status"], filters: [], summaries: [], sort: { field: "name", dir: "asc" }, sorts: [{ field: "status", dir: "asc" }] },
+      admin, rcat,
+    );
+    expect(v.ok).toBe(true);
+  });
+
+  it("rejects multi-sort in summary mode (tabular-only feature)", () => {
+    const v = validateReport(
+      { object: "ranked", columns: ["name", "status"], filters: [], summaries: [{ field: "name", agg: "count" }], groupBy: { field: "status" }, sorts: [{ field: "status", dir: "asc" }] },
+      admin, rcat,
+    );
+    expect(v.ok).toBe(false);
+    if (!v.ok) expect(v.errors.join("; ")).toContain("only supported in tabular");
+  });
 });
 
 describe("registry-core over an injected catalog", () => {

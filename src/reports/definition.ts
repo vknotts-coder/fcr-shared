@@ -92,6 +92,14 @@ export type ReportDefinition = {
    */
   grandTotals?: ReportSummary[];
   sort?: ReportSort | null;
+  /**
+   * Multi-column sort (TABULAR only), highest-priority key first — e.g. [customer asc, status asc] groups
+   * rows by customer, then orders within each customer by status. When present and non-empty it SUPERSEDES
+   * `sort` in the tabular runner; `sort` stays the single-key back-compat path (by convention sorts[0]
+   * mirrors it). Each key must name a SELECTED column and still honors that field's `sortExpr` (domain
+   * rank, e.g. status pipeline order). Capped at MAX_SORTS.
+   */
+  sorts?: ReportSort[] | null;
 };
 
 // ── Filter-logic expression (Salesforce-style) ───────────────────────────────────────────────────
@@ -185,6 +193,7 @@ export const EXPORT_ROW_CAP = 100_000;
 export const MAX_COLUMNS = 60;
 export const MAX_FILTERS = 40;
 export const MAX_SUMMARIES = 20;
+export const MAX_SORTS = 4;
 
 // ── Shape validation (hand-rolled; replaces scshop's zod schema, same strict semantics) ──────────
 
@@ -201,6 +210,7 @@ type RawDefinition = {
   summaries: ReportSummary[];
   grandTotals?: ReportSummary[];
   sort?: ReportSort | null;
+  sorts?: ReportSort[] | null;
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -253,7 +263,7 @@ function parseSummaryList(rawVal: unknown, name: string, errors: string[]): Repo
 function parseRawDefinition(raw: unknown): { ok: true; data: RawDefinition } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   if (!isObject(raw)) return { ok: false, errors: ["definition must be an object"] };
-  rejectUnknownKeys(raw, ["object", "columns", "filters", "filterLogic", "groupBy", "summaries", "grandTotals", "sort"], "definition", errors);
+  rejectUnknownKeys(raw, ["object", "columns", "filters", "filterLogic", "groupBy", "summaries", "grandTotals", "sort", "sorts"], "definition", errors);
 
   if (!isNonEmptyString(raw.object)) errors.push("object: required non-empty string");
 
@@ -348,6 +358,33 @@ function parseRawDefinition(raw: unknown): { ok: true; data: RawDefinition } | {
     sort = raw.sort as null | undefined;
   }
 
+  // Multi-column sort — an ordered list of { field, dir }, highest-priority first (tabular only; the
+  // semantic pass below rejects it in summary mode and checks each key names a selected column).
+  let sorts: ReportSort[] | null | undefined;
+  if (raw.sorts !== undefined && raw.sorts !== null) {
+    if (!Array.isArray(raw.sorts)) {
+      errors.push("sorts: must be an array");
+    } else if (raw.sorts.length > MAX_SORTS) {
+      errors.push(`sorts: at most ${MAX_SORTS}`);
+    } else {
+      const parsed: ReportSort[] = [];
+      raw.sorts.forEach((s: unknown, i: number) => {
+        if (!isObject(s)) {
+          errors.push(`sorts[${i}]: must be an object`);
+          return;
+        }
+        rejectUnknownKeys(s, ["field", "dir"], `sorts[${i}]`, errors);
+        const dirOk = s.dir === "asc" || s.dir === "desc";
+        if (!isNonEmptyString(s.field)) errors.push(`sorts[${i}].field: required non-empty string`);
+        if (!dirOk) errors.push(`sorts[${i}].dir: must be asc|desc`);
+        if (isNonEmptyString(s.field) && dirOk) parsed.push({ field: s.field, dir: s.dir as "asc" | "desc" });
+      });
+      sorts = parsed;
+    }
+  } else {
+    sorts = raw.sorts as null | undefined;
+  }
+
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
@@ -360,6 +397,7 @@ function parseRawDefinition(raw: unknown): { ok: true; data: RawDefinition } | {
       summaries,
       grandTotals,
       sort,
+      sorts,
     },
   };
 }
@@ -515,8 +553,9 @@ export function validateDefinition(raw: unknown, obj: ClientReportObject): Valid
   }
 
   // Sort: field exists. In tabular it must be a selected column; in summary it may be the group or a
-  // summary key (validated loosely — the runner sorts what it has).
-  if (d.sort) {
+  // summary key (validated loosely — the runner sorts what it has). Skipped when a non-empty `sorts`
+  // supersedes it (the runner ignores `sort` then), so a stale single `sort` can't reject a multi-sort def.
+  if (d.sort && !(d.sorts && d.sorts.length)) {
     const meta = field(d.sort.field);
     const isSummaryKey = isSummary && (d.sort.field === d.groupBy?.field || d.summaries.some((s) => summaryKey(s) === d.sort!.field));
     if (isSummary) {
@@ -528,6 +567,19 @@ export function validateDefinition(raw: unknown, obj: ClientReportObject): Valid
     } else {
       if (!meta) errors.push(`unknown sort field: ${d.sort.field}`);
       else if (!d.columns.includes(d.sort.field)) errors.push(`sort field must be a selected column: ${d.sort.field}`);
+    }
+  }
+
+  // Multi-column sort: tabular only; each key must name a selected column (same floor as the single-sort
+  // tabular branch). The runner uses `sorts` over `sort` when present, so hold it to the same rule.
+  if (d.sorts && d.sorts.length) {
+    if (isSummary) {
+      errors.push("sorts (multi-column sort) is only supported in tabular reports");
+    } else {
+      for (const s of d.sorts) {
+        if (!field(s.field)) errors.push(`unknown sort field: ${s.field}`);
+        else if (!d.columns.includes(s.field)) errors.push(`sort field must be a selected column: ${s.field}`);
+      }
     }
   }
 
@@ -543,6 +595,10 @@ export function validateDefinition(raw: unknown, obj: ClientReportObject): Valid
       summaries: dedupeBy(d.summaries, summaryKey), // dedupe — two identical aggregates collapse to one column
       grandTotals: dedupeBy(grandTotals, summaryKey), // same dedupe as summaries (one footer cell per field+agg)
       sort: d.sort ?? null,
+      // Dedupe by field (keep first = highest priority), mirroring columns/summaries/grandTotals: a client
+      // building `sorts` by shift-clicking headers could submit the same field twice; a second ORDER BY term
+      // on the same field is a no-op (or a contradictory asc+desc), so collapse to the first.
+      sorts: d.sorts && d.sorts.length ? dedupeBy(d.sorts, (s) => s.field) : null,
     },
   };
 }

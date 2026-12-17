@@ -321,12 +321,19 @@ export function buildTabularQuery(
   const items = cols.map((f) => selectItem(obj, f));
   if (linkActive(obj)) items.push(`${ident(obj.key)}.${ident(obj.link!.path)} AS ${ident("__id")}`);
 
+  // Multi-column sort: `sorts` (ordered, highest-priority first) supersedes the single `sort` when present;
+  // otherwise fall back to the single key — so single-sort SQL is byte-identical to before. Each key may
+  // carry a `sortExpr` (trusted registry SQL) to order by a domain order rather than its own column/expr —
+  // e.g. `status` sorts by SF pipeline stage, not alphabetically (status-order.ts).
   let orderBy = "";
-  if (def.sort) {
-    const meta = fieldsByKey.get(def.sort.field);
-    // A field may carry a `sortExpr` (trusted registry SQL) to order by a domain order rather than its own
-    // column/expr — e.g. `status` sorts by SF pipeline stage, not alphabetically (status-order.ts).
-    if (meta) orderBy = ` ORDER BY ${meta.sortExpr ?? fieldExpr(obj, meta)} ${def.sort.dir === "desc" ? "DESC" : "ASC"}`;
+  const sortKeys = def.sorts && def.sorts.length ? def.sorts : def.sort ? [def.sort] : [];
+  if (sortKeys.length) {
+    const terms: string[] = [];
+    for (const s of sortKeys) {
+      const meta = fieldsByKey.get(s.field);
+      if (meta) terms.push(`${meta.sortExpr ?? fieldExpr(obj, meta)} ${s.dir === "desc" ? "DESC" : "ASC"}`);
+    }
+    if (terms.length) orderBy = ` ORDER BY ${terms.join(", ")}`;
   }
 
   const sql =
