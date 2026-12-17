@@ -306,17 +306,21 @@ export function customerHandledArrangement(table, status) {
     if (table === "truck") {
         if (s === "customer drop off")
             return { col: "pickup_tow_drive", value: "Customer Drop Off" };
-        if (s === "awaiting customer pickup")
-            return { col: "delivery_tow_drive", value: "Customer Pickup" };
+        return null; // no valid delivery_tow_drive customer value; the status is the marker
     }
-    else if (table === "trailer") {
+    if (table === "trailer") {
         if (s === "customer drop off")
-            return { col: "pickup_driver", value: "Customer Drop Off" };
+            return { col: "pickup_driver", value: "CUSTOMER DROP OFF" };
         if (s === "awaiting customer pickup")
-            return { col: "delivery_driver", value: "Customer Pickup" };
+            return { col: "delivery_driver", value: "CUSTOMER PICKUP" };
     }
     return null;
 }
+/**
+ * Edit an existing unit. Reads the before-image, runs the engine + validation over the
+ * effective state, and writes the row + audit event atomically with an optimistic-concurrency
+ * guard (the before-image's updated_at), so a concurrent edit can't be silently lost.
+ */
 export async function updateUnit(spec, id, formData, actor, db) {
     if (!isUuid(id))
         return { ok: false, errors: [{ field: null, message: `Invalid ${spec.unitType} id.` }] };

@@ -586,26 +586,41 @@ describe("updateUnit — dispatch_dirty_cols (field-scoped reverse-sync)", () =>
     const upd = calls.find((c) => c.text.includes("UPDATE fcr_core.trailer"));
     expect(upd).toBeTruthy();
     expect(upd!.text).toContain("pickup_driver ="); // the durable arrangement is co-written
-    expect(upd!.params).toContain("Customer Drop Off"); // bound for both status and the arrangement
+    expect(upd!.params).toContain("CUSTOMER DROP OFF"); // the UPPERCASE domain-exact arrangement value
     const arrayParam = upd!.params.find((p) => Array.isArray(p)) as string[] | undefined;
     expect(arrayParam).toContain("pickup_driver"); // and dirty-stamped so it pushes + is forward-guarded
     expect(arrayParam).toContain("status");
   });
 
-  it("truck: setting status to 'Awaiting Customer Pickup' co-stamps delivery_tow_drive", async () => {
+  it("trailer: setting status to 'Awaiting Customer Pickup' co-stamps delivery_driver=CUSTOMER PICKUP (satisfies the validator)", async () => {
     const ID = "66666666-6666-6666-6666-666666666666";
     const { db, calls } = fakeDb((text) => {
-      if (text.startsWith("SELECT 1")) return { rows: [{ "?column?": 1 }] };
       if (text.includes("__guard")) {
-        return { rows: [{ id: ID, __guard: "2026-09-16T00:00:00.000Z", status: "Complete", sf_name: "TRK-9" }] };
+        return { rows: [{ id: ID, __guard: "2026-09-16T00:00:00.000Z", status: "Awaiting Delivery", sf_name: "T-6" }] };
       }
       return { rows: [], rowCount: 1 };
     });
-    const res = await updateUnit(truckSpec, ID, form({ status: "Awaiting Customer Pickup" }), { username: "vknotts", name: "Van" }, db);
+    const res = await updateUnit(trailerSpec, ID, form({ status: "Awaiting Customer Pickup" }), { username: "vknotts", name: "Van" }, db);
+    expect(res.ok).toBe(true); // co-stamp sets delivery_driver before validate, so the delivery-driver rule passes
+    const upd = calls.find((c) => c.text.includes("UPDATE fcr_core.trailer"));
+    expect(upd!.text).toContain("delivery_driver =");
+    expect(upd!.params).toContain("CUSTOMER PICKUP");
+  });
+
+  it("truck: setting status to 'Customer Drop Off' co-stamps pickup_tow_drive (truck delivery has no customer co-stamp)", async () => {
+    const ID = "88888888-8888-8888-8888-888888888888";
+    const { db, calls } = fakeDb((text) => {
+      if (text.startsWith("SELECT 1")) return { rows: [{ "?column?": 1 }] };
+      if (text.includes("__guard")) {
+        return { rows: [{ id: ID, __guard: "2026-09-16T00:00:00.000Z", status: "Awaiting Pickup Info", sf_name: "TRK-9", fcr_collision_customer: "a1Bxx" }] };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    const res = await updateUnit(truckSpec, ID, form({ status: "Customer Drop Off" }), { username: "vknotts", name: "Van" }, db);
     expect(res.ok).toBe(true);
     const upd = calls.find((c) => c.text.includes("UPDATE fcr_core.truck"));
-    expect(upd!.text).toContain("delivery_tow_drive =");
-    expect(upd!.params).toContain("Customer Pickup");
+    expect(upd!.text).toContain("pickup_tow_drive =");
+    expect(upd!.params).toContain("Customer Drop Off");
   });
 
   it("does NOT co-stamp the arrangement when the edit explicitly sets it, nor when status is unchanged", async () => {
@@ -767,14 +782,16 @@ describe("coerceField — non-numeric numeric input → null, not 0 (#60 S2 mone
 });
 
 describe("customerHandledArrangement — status → durable leg arrangement", () => {
-  it("maps customer-handled statuses to the right column per unit type", () => {
-    expect(customerHandledArrangement("trailer", "Customer Drop Off")).toEqual({ col: "pickup_driver", value: "Customer Drop Off" });
+  it("maps customer-handled statuses to the DOMAIN-EXACT column + value per unit type", () => {
+    // trailer: UPPERCASE arrangement constants (match the <select> options + the delivery validator)
+    expect(customerHandledArrangement("trailer", "Customer Drop Off")).toEqual({ col: "pickup_driver", value: "CUSTOMER DROP OFF" });
+    expect(customerHandledArrangement("trailer", "Awaiting Customer Pickup")).toEqual({ col: "delivery_driver", value: "CUSTOMER PICKUP" });
+    // truck pickup: the "Customer Drop Off" PICKUP_MODES value; truck delivery has no customer option → null
     expect(customerHandledArrangement("truck", "Customer Drop Off")).toEqual({ col: "pickup_tow_drive", value: "Customer Drop Off" });
-    expect(customerHandledArrangement("trailer", "Awaiting Customer Pickup")).toEqual({ col: "delivery_driver", value: "Customer Pickup" });
-    expect(customerHandledArrangement("truck", "Awaiting Customer Pickup")).toEqual({ col: "delivery_tow_drive", value: "Customer Pickup" });
+    expect(customerHandledArrangement("truck", "Awaiting Customer Pickup")).toBeNull();
   });
   it("is case/space tolerant on the status text", () => {
-    expect(customerHandledArrangement("trailer", "  customer drop off ")).toEqual({ col: "pickup_driver", value: "Customer Drop Off" });
+    expect(customerHandledArrangement("trailer", "  customer drop off ")).toEqual({ col: "pickup_driver", value: "CUSTOMER DROP OFF" });
   });
   it("returns null for non-customer-handled statuses, null status, and non-unit tables", () => {
     expect(customerHandledArrangement("trailer", "Awaiting Pickup")).toBeNull();

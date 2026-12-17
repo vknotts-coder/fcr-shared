@@ -364,33 +364,42 @@ export async function createUnits(
   return { customerRef, contactRef, units: results, ok: results.every((r) => r.result.ok) };
 }
 
-/**
- * Edit an existing unit. Reads the before-image, runs the engine + validation over the
- * effective state, and writes the row + audit event atomically with an optimistic-concurrency
- * guard (the before-image's updated_at), so a concurrent edit can't be silently lost.
- */
 /** When a unit's active-leg STATUS says the customer is handling the move — "Customer Drop Off" on the
  *  pickup leg, "Awaiting Customer Pickup" on the delivery leg — the unit should also carry the matching
  *  leg ARRANGEMENT, because the arrangement column is a DISPATCH_COLS (forward-overwrite-guarded) column
  *  that survives in fcr_core even if the status push to Salesforce later dead-letters, whereas a bare
  *  status edit can be pulled back by the SF→core forward sync. Co-stamping it is what keeps the unit off
- *  dispatch's board DURABLY (fcr-dispatch `isCustomerHandled` reads these arrangement columns). Returns the
- *  column + value to co-stamp, or null for any non-customer-handled status / non-unit table. Trucks carry
- *  the arrangement on the `*_tow_drive` mode columns; trailers have no tow_drive columns, so they use the
- *  `*_driver` arrangement slot (which `isCustomerHandled` also reads). */
+ *  dispatch's board DURABLY (fcr-dispatch `isCustomerHandled` reads these arrangement columns).
+ *
+ *  The VALUES are DOMAIN-EXACT per the specs (the co-stamp must pass the spec validators + stay a valid
+ *  <select> option, or it trips a validator / renders blank and gets nulled on the next save):
+ *   - trailer uses the UPPERCASE arrangement constants ("CUSTOMER DROP OFF" on pickup_driver, "CUSTOMER
+ *     PICKUP" on delivery_driver — the latter is exactly what the "Awaiting Customer Pickup" validator
+ *     requires; trailer.ts:12-13,73,105,317);
+ *   - truck pickup uses the "Customer Drop Off" PICKUP_MODES value on pickup_tow_drive (truck.ts:13,95);
+ *   - truck DELIVERY has NO customer-pickup option (delivery_tow_drive's domain is Tow/Drive/Customer Drop
+ *     Off/Other — truck.ts:106), so there's nothing valid to co-stamp; the "Awaiting Customer Pickup"
+ *     STATUS is itself the marker isCustomerHandled reads for that case → return null.
+ *  Returns the column + value to co-stamp, or null for any status/table with no valid durable arrangement. */
 export type CustomerHandledStamp = { col: string; value: string };
 export function customerHandledArrangement(table: string, status: string | null | undefined): CustomerHandledStamp | null {
   const s = (status ?? "").trim().toLowerCase();
   if (table === "truck") {
     if (s === "customer drop off") return { col: "pickup_tow_drive", value: "Customer Drop Off" };
-    if (s === "awaiting customer pickup") return { col: "delivery_tow_drive", value: "Customer Pickup" };
-  } else if (table === "trailer") {
-    if (s === "customer drop off") return { col: "pickup_driver", value: "Customer Drop Off" };
-    if (s === "awaiting customer pickup") return { col: "delivery_driver", value: "Customer Pickup" };
+    return null; // no valid delivery_tow_drive customer value; the status is the marker
+  }
+  if (table === "trailer") {
+    if (s === "customer drop off") return { col: "pickup_driver", value: "CUSTOMER DROP OFF" };
+    if (s === "awaiting customer pickup") return { col: "delivery_driver", value: "CUSTOMER PICKUP" };
   }
   return null;
 }
 
+/**
+ * Edit an existing unit. Reads the before-image, runs the engine + validation over the
+ * effective state, and writes the row + audit event atomically with an optimistic-concurrency
+ * guard (the before-image's updated_at), so a concurrent edit can't be silently lost.
+ */
 export async function updateUnit(
   spec: IntakeSpec,
   id: string,
