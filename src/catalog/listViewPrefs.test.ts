@@ -267,10 +267,22 @@ describe("deleteListViewPref", () => {
 });
 
 describe("getListViewPref — saved sort", () => {
-  it("parses a valid { field, dir } sort from the row", async () => {
+  it("parses a multi-term sort array from the row (primary first)", async () => {
+    const { db } = mockDb([[{ ...ROW, sort: [{ field: "status", dir: "desc" }, { field: "sf_name", dir: "asc" }] }]]);
+    const pref = await getListViewPref(db, "acct-1", "trailer", "trailers");
+    expect(pref?.sort).toEqual([{ field: "status", dir: "desc" }, { field: "sf_name", dir: "asc" }]);
+  });
+
+  it("wraps a legacy single { field, dir } object into a one-element array", async () => {
     const { db } = mockDb([[{ ...ROW, sort: { field: "status", dir: "desc" } }]]);
     const pref = await getListViewPref(db, "acct-1", "trailer", "trailers");
-    expect(pref?.sort).toEqual({ field: "status", dir: "desc" });
+    expect(pref?.sort).toEqual([{ field: "status", dir: "desc" }]);
+  });
+
+  it("drops malformed terms + dedupes by field (first wins), null if nothing valid", async () => {
+    const { db } = mockDb([[{ ...ROW, sort: [{ field: "status", dir: "desc" }, { field: "status", dir: "asc" }, { field: "x", dir: "sideways" }, { field: "", dir: "asc" }] }]]);
+    const pref = await getListViewPref(db, "acct-1", "trailer", "trailers");
+    expect(pref?.sort).toEqual([{ field: "status", dir: "desc" }]); // dup status dropped, bad terms dropped
   });
 
   it("reads a row with no sort as null (back-compatible with pre-sort rows)", async () => {
@@ -279,8 +291,8 @@ describe("getListViewPref — saved sort", () => {
     expect(pref?.sort).toBeNull();
   });
 
-  it("rejects a malformed sort (bad dir / empty field / non-object) → null", async () => {
-    for (const bad of [{ field: "status", dir: "sideways" }, { field: "", dir: "asc" }, "status", 5, null]) {
+  it("a fully-malformed sort → null", async () => {
+    for (const bad of [[{ field: "x", dir: "nope" }], [], "status", 5, null]) {
       const { db } = mockDb([[{ ...ROW, sort: bad }]]);
       const pref = await getListViewPref(db, "acct-1", "trailer", "trailers");
       expect(pref?.sort).toBeNull();
@@ -289,14 +301,14 @@ describe("getListViewPref — saved sort", () => {
 });
 
 describe("saveListViewSort", () => {
-  it("upserts a non-null sort on the same partial-unique arbiter, leaving columns untouched", async () => {
+  it("upserts a non-empty sort array on the same partial-unique arbiter, leaving columns untouched", async () => {
     const { db, calls } = mockDb([[]]);
-    await saveListViewSort(db, "acct-1", "trailer", "trailers", { field: "sf_name", dir: "asc" });
+    await saveListViewSort(db, "acct-1", "trailer", "trailers", [{ field: "sf_name", dir: "asc" }, { field: "status", dir: "desc" }]);
     expect(calls[0].sql).toMatch(/INSERT INTO fcr_core\.list_view_pref \(owner_account_id, object_key, view_slug, sort\)/);
     expect(calls[0].sql).toMatch(/ON CONFLICT \(owner_account_id, object_key, view_slug\) WHERE deleted_at IS NULL/);
     expect(calls[0].sql).toMatch(/DO UPDATE SET sort = EXCLUDED\.sort, updated_at = now\(\)/);
     expect(calls[0].sql).not.toMatch(/columns/);
-    expect(calls[0].params).toEqual(["acct-1", "trailer", "trailers", JSON.stringify({ field: "sf_name", dir: "asc" })]);
+    expect(calls[0].params).toEqual(["acct-1", "trailer", "trailers", JSON.stringify([{ field: "sf_name", dir: "asc" }, { field: "status", dir: "desc" }])]);
   });
 
   it("a null sort CLEARS via UPDATE only — never inserts an empty sort-only row", async () => {
@@ -307,9 +319,9 @@ describe("saveListViewSort", () => {
     expect(calls[0].params).toEqual(["acct-1", "trailer", "trailers"]);
   });
 
-  it("a malformed sort is treated as a clear (UPDATE sort = NULL)", async () => {
+  it("a sort that sanitizes to empty (all terms malformed) is treated as a clear", async () => {
     const { db, calls } = mockDb([[]]);
-    await saveListViewSort(db, "acct-1", "trailer", "trailers", { field: "status", dir: "bogus" } as never);
+    await saveListViewSort(db, "acct-1", "trailer", "trailers", [{ field: "status", dir: "bogus" }] as never);
     expect(calls[0].sql).toMatch(/SET sort = NULL/);
     expect(calls[0].sql).not.toMatch(/INSERT/);
   });

@@ -8,6 +8,8 @@
 // PIPELINE_EXTRA_COLUMNS), and `mergeColumnOrder` re-validates on read (drops a key no longer present,
 // appends any new catalog column at the end). So a catalog change — or a stale/garbage stored key — can
 // never break or hide a column.
+/** Defensive cap on how many sort terms are stored/read — a list sort never legitimately has more. */
+const MAX_SORTS = 8;
 // Defensive caps. A saved order never legitimately exceeds a view's column count, but the store takes
 // whatever the app sends, so bound it before it reaches the DB (and before a read trusts it).
 const MAX_COLUMNS = 100;
@@ -48,10 +50,9 @@ function normalizeArrangement(value) {
     }
     return { order: [], hidden: [] };
 }
-/** Coerce a stored/incoming sort value to a clean { field, dir } or null. Field must be a non-empty,
- *  within-length string; dir must be exactly "asc" or "desc". Anything else → null (⇒ the view's default
- *  sort applies). Advisory on both ends — the app re-validates the field against the live columns on read. */
-function normalizeSort(value) {
+/** Coerce ONE raw term to a clean { field, dir }, or null. Field must be a non-empty, within-length string;
+ *  dir must be exactly "asc" or "desc". */
+function normalizeSortTerm(value) {
     if (!value || typeof value !== "object")
         return null;
     const field = value.field;
@@ -65,6 +66,26 @@ function normalizeSort(value) {
         return null;
     return { field: key, dir };
 }
+/** Coerce a stored/incoming sort value to a clean ORDERED term array, or null. Accepts the array form
+ *  (the canonical multi-column shape) AND a single legacy object (wrapped into a one-element array). Drops
+ *  any malformed term, dedupes by field (first wins — a field can't sort two ways), caps at MAX_SORTS, and
+ *  returns null when nothing valid remains (⇒ the view's default sort applies). Advisory on both ends — the
+ *  app re-validates each field against the live columns on read. */
+function normalizeSorts(value) {
+    const raw = Array.isArray(value) ? value : value && typeof value === "object" ? [value] : [];
+    const seen = new Set();
+    const out = [];
+    for (const term of raw) {
+        const t = normalizeSortTerm(term);
+        if (!t || seen.has(t.field))
+            continue;
+        seen.add(t.field);
+        out.push(t);
+        if (out.length >= MAX_SORTS)
+            break;
+    }
+    return out.length ? out : null;
+}
 function mapRow(r) {
     const { order, hidden } = normalizeArrangement(r.columns);
     return {
@@ -74,7 +95,7 @@ function mapRow(r) {
         viewSlug: r.view_slug,
         columns: order,
         hidden,
-        sort: normalizeSort(r.sort),
+        sort: normalizeSorts(r.sort),
         createdAt: String(r.created_at),
         updatedAt: String(r.updated_at),
     };
@@ -152,12 +173,13 @@ export async function deleteListViewPref(db, accountId, objectKey, viewSlug) {
  *   view_slug) WHERE deleted_at IS NULL` (the same arbiter saveListViewPref uses), so a double-save is
  *   idempotent + race-safe and a soft-deleted row (reset columns) re-inserts a fresh live row cleanly
  *   rather than conflicting.
- * - A null sort CLEARS the saved sort on an existing live row (UPDATE only — never creates an empty
+ * - A null/empty sort CLEARS the saved sort on an existing live row (UPDATE only — never creates an empty
  *   sort-only row), so "sort is back to default" doesn't litter the table.
  *
- * `field` is NOT validated against the view's columns here (@fcr/core doesn't know an app's effective
- * column set); the reader re-validates it against the live columns, falling back to the default sort when
- * the saved field is gone — same advisory contract as the saved column order.
+ * `sort` is the ORDERED term array (primary first) — a multi-column sort is stored whole. Each `field` is
+ * NOT validated against the view's columns here (@fcr/core doesn't know an app's effective column set); the
+ * reader re-validates each against the live columns, falling back to the default sort when a saved field is
+ * gone — same advisory contract as the saved column order.
  *
  * ⚠ MIGRATION DEPENDENCY. This hard-depends on migration `202612171600_list_view_sort` (fcr-dispatch): it
  * writes the `sort` jsonb column and relies on `columns` being nullable (the sort-only INSERT supplies no
@@ -167,7 +189,7 @@ export async function deleteListViewPref(db, accountId, objectKey, viewSlug) {
  * (getListViewPref is safe pre-migration: `SELECT *` simply won't include a `sort` column, read back null.)
  */
 export async function saveListViewSort(db, accountId, objectKey, viewSlug, sort) {
-    const clean = normalizeSort(sort);
+    const clean = normalizeSorts(sort);
     if (!clean) {
         await db.query(`UPDATE fcr_core.list_view_pref SET sort = NULL, updated_at = now()
         WHERE owner_account_id = $1 AND object_key = $2 AND view_slug = $3 AND deleted_at IS NULL`, [accountId, objectKey, viewSlug]);
