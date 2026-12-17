@@ -300,11 +300,14 @@ export async function listPendingDeletes(client: Queryable): Promise<PendingDele
     // Bound on purge_at > NOW(): a past-due row is being purged (or withheld) and is NO LONGER restorable, so it
     // must not appear here (#539 r1 — it would otherwise list with a past "removed on" date and race the purge).
     // restoreUnit/restoreContact carry the SAME bound.
-    `SELECT 'truck'::text AS kind, id, NULL::text AS sf_id, NULL::text AS cust, sf_name, pending_delete_by,
+    // Units carry their real sf_id (not NULL): the restore action doesn't need it, but #627 uses it to check
+    // whether a pending-delete unit is still live in Salesforce (surfacing a likely-mistaken delete). cust stays
+    // NULL for units (only a contact has a customer link).
+    `SELECT 'truck'::text AS kind, id, sf_id, NULL::text AS cust, sf_name, pending_delete_by,
             pending_delete_at::text AS deleted_at, pending_delete_purge_at::text AS purge_at
        FROM fcr_core.truck   WHERE pending_delete_at IS NOT NULL AND pending_delete_purge_at > NOW()
      UNION ALL
-     SELECT 'trailer'::text, id, NULL, NULL, sf_name, pending_delete_by,
+     SELECT 'trailer'::text, id, sf_id, NULL, sf_name, pending_delete_by,
             pending_delete_at::text, pending_delete_purge_at::text
        FROM fcr_core.trailer WHERE pending_delete_at IS NOT NULL AND pending_delete_purge_at > NOW()
      UNION ALL
