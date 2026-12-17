@@ -12,15 +12,26 @@ export declare const SF_CUSTOMER_OBJECT = "FCR_Collision_Accounts__c";
 export type SfDelete = (sfObject: string, sfId: string) => Promise<void>;
 /** True when the unit still has a LIVE Salesforce back-order part (queried in SF directly). */
 export type SfHasChildren = (kind: UnitKind, sfId: string) => Promise<boolean>;
-/** The unit's Salesforce Name if the record is STILL LIVE in SF, or `null` when it is gone (deleted / absent).
- *  Used by the #624 purge safety net: a still-live record is never auto-deleted unless it is explicitly
- *  dup-marked — see `isDupMarked` + `purgeDueUnits`. */
+/** The unit's Salesforce Name if the record is STILL LIVE in SF, or `null` when it is POSITIVELY CONFIRMED gone
+ *  (deleted / absent). Used by the #624 purge safety net: a still-live record is never auto-deleted unless it is
+ *  explicitly dup-marked — see `isDupMarked` + `purgeDueUnits`.
+ *
+ *  ⚠ CONTRACT — `null` is the trigger for an IRREVERSIBLE Salesforce DELETE, so it means "confirmed gone" and
+ *  NOTHING ELSE. An implementation MUST return `null` ONLY for a record the SF API positively reports as
+ *  not-found / deleted. ANY uncertainty — an auth/token failure, a 5xx/timeout, a rate-limit, a SOQL error, OR a
+ *  record the integration user simply cannot SEE (missing FLS/sharing visibility, which a plain SOQL returns as
+ *  zero rows with no error) — MUST THROW, never return `null`: a thrown error leaves the row pending to retry
+ *  (fail-safe), whereas a wrong `null` deletes a live record. Return the Name verbatim for a live record (use
+ *  `?? ""` for a live record with a blank Name, never `?? null` — "" is still "live, unmarked" → withheld). The
+ *  integration user MUST have full sharing/FLS visibility of the unit objects, or a live-but-invisible record
+ *  reads as gone. (Finder #2, fcr-dispatch#624 review.) */
 export type SfUnitLiveName = (kind: UnitKind, sfId: string) => Promise<string | null>;
-/** A unit whose Salesforce Name carries a deletion marker — `-Delete` or `(DELETE)` (case-insensitive) — is one
- *  a human has explicitly flagged as a duplicate/junk record that SHOULD be deleted in Salesforce. #624: the
- *  day-30 purge only performs the irreversible SF delete of a still-live record when it is marked this way;
- *  every other still-live record is withheld + surfaced, never auto-deleted. Matches the real FCR convention
- *  (e.g. "McLane 220524(DELETE)", "WM 191683 -Delete"). */
+/** A unit whose Salesforce Name carries a deletion marker — a TRAILING `-Delete` or `(DELETE)` suffix
+ *  (case-insensitive) — is one a human has explicitly flagged as a duplicate/junk record that SHOULD be deleted
+ *  in Salesforce. #624: the day-30 purge only performs the irreversible SF delete of a still-live record when it
+ *  is marked this way; every other still-live record is withheld + surfaced, never auto-deleted. The marker is
+ *  anchored to the END of the Name so a mid-name occurrence (e.g. "pre-delete-bay") can't flip a live unit onto
+ *  the delete path (finder #6). Matches the real FCR convention: "McLane 220524(DELETE)", "WM 191683 -Delete". */
 export declare function isDupMarked(name: string | null | undefined): boolean;
 /** True when a unit in SALESFORCE still references this contact (so the reassignment hasn't landed). */
 export type SfContactReferenced = (contactSfId: string) => Promise<boolean>;
@@ -48,8 +59,16 @@ export type PurgeSummary = {
         id: string;
         label: string | null;
     }[];
-    /** When not live: what it WOULD purge (report-only). */
+    /** When not live: what it WOULD purge (report-only). Post-#624 this consults the SAME `shouldWithhold`
+     *  decision a live run makes, so the preview can't overstate — a still-live unmarked unit lands in
+     *  `wouldWithhold`, not here (finder #1). Read-only SF probes only; nothing is written. */
     wouldPurge?: {
+        kind: DeletableKind;
+        id: string;
+        label: string | null;
+    }[];
+    /** When not live: due rows a live run WOULD withhold (still referenced / still live + unmarked). */
+    wouldWithhold?: {
         kind: DeletableKind;
         id: string;
         label: string | null;

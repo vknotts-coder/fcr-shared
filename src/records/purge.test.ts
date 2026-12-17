@@ -16,16 +16,25 @@ const goneInSf = (): SfUnitLiveName => vi.fn(async () => null);
 const oneTruck = [{ kind: "truck", id: "u1", sf_id: "SF1", sf_name: "WM 1", pending_delete_by: "Van" }];
 
 describe("purgeDueUnits — dry run (not live)", () => {
-  it("reports what it WOULD purge and touches nothing (no SF calls at all)", async () => {
+  it("#624: the report-only preview reflects the withhold — a live unmarked unit shows under wouldWithhold, not wouldPurge; never writes", async () => {
     const sf = okSf();
     const child = noChildren();
     const live = liveUnmarked();
     const c = commit();
     const r = await purgeDueUnits(sf, child, live, c, fakeClient([[DUE, oneTruck]]), { live: false });
-    expect(r).toMatchObject({ live: false, due: 1, purged: 0, failed: 0, withheld: 0, wouldPurge: [{ kind: "truck", id: "u1", label: "WM 1" }] });
+    expect(r).toMatchObject({ live: false, due: 1, purged: 0, failed: 0, withheld: 0, wouldPurge: [], wouldWithhold: [{ kind: "truck", id: "u1", label: "WM 1" }] });
+    expect(live).toHaveBeenCalledWith("truck", "SF1"); // dry-run runs the SAME read-only withhold decision
+    expect(child).not.toHaveBeenCalled(); // unmarked short-circuits before the child-check
+    expect(sf).not.toHaveBeenCalled(); // but NEVER the irreversible delete
+    expect(c).not.toHaveBeenCalled(); // and never a write
+  });
+
+  it("#624: a GONE-in-SF unit previews under wouldPurge (it would finalize)", async () => {
+    const sf = okSf();
+    const c = commit();
+    const r = await purgeDueUnits(sf, noChildren(), goneInSf(), c, fakeClient([[DUE, oneTruck]]), { live: false });
+    expect(r).toMatchObject({ live: false, due: 1, wouldPurge: [{ kind: "truck", id: "u1", label: "WM 1" }], wouldWithhold: [] });
     expect(sf).not.toHaveBeenCalled();
-    expect(child).not.toHaveBeenCalled();
-    expect(live).not.toHaveBeenCalled();
     expect(c).not.toHaveBeenCalled();
   });
 });
@@ -115,9 +124,10 @@ describe("purgeDueUnits — live (#624 safety net)", () => {
 });
 
 describe("isDupMarked", () => {
-  it("flags -Delete and (DELETE) markers, case-insensitive; leaves ordinary names alone", () => {
-    for (const n of ["WM 191683 -Delete", "McLane 220524(DELETE)", "RUAN -delete", "x (delete)"]) expect(isDupMarked(n)).toBe(true);
-    for (const n of ["McLane 220524", "RUAN R41388", "WM 191683", "", null, undefined]) expect(isDupMarked(n)).toBe(false);
+  it("flags only a TRAILING -Delete / (DELETE) marker, case-insensitive; leaves ordinary + mid-name occurrences alone", () => {
+    for (const n of ["WM 191683 -Delete", "McLane 220524(DELETE)", "RUAN -delete", "x (delete)", "y -Delete  "]) expect(isDupMarked(n)).toBe(true);
+    // #6: a mid-name "-delete" must NOT flip a live unit onto the irreversible delete path.
+    for (const n of ["McLane 220524", "RUAN R41388", "WM 191683", "pre-delete-bay", "delete-me truck", "", null, undefined]) expect(isDupMarked(n)).toBe(false);
   });
 });
 
@@ -138,11 +148,12 @@ describe("purgeDueContacts", () => {
   const dueContact = [{ id: "c1", sf_id: "003CONTACT0000001", sf_name: "Jane", pending_delete_by: "Van" }];
   const notReferenced = (): SfContactReferenced => vi.fn(async () => false);
 
-  it("dry run reports what it WOULD purge, touches nothing", async () => {
+  it("dry run reports what it WOULD purge (consulting the SAME withhold check), never writes", async () => {
     const sf = okSf(); const ref = notReferenced(); const c = commit();
     const r = await purgeDueContacts(sf, ref, c, fakeClient([[DUEC, dueContact]]), { live: false });
-    expect(r).toMatchObject({ live: false, due: 1, purged: 0, withheld: 0 });
-    expect(sf).not.toHaveBeenCalled(); expect(ref).not.toHaveBeenCalled(); expect(c).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ live: false, due: 1, purged: 0, withheld: 0, wouldPurge: [{ kind: "contact", id: "c1", label: "Jane" }], wouldWithhold: [] });
+    expect(ref).toHaveBeenCalled(); // #624: dry-run now runs the read-only withhold decision too
+    expect(sf).not.toHaveBeenCalled(); expect(c).not.toHaveBeenCalled(); // but never deletes or writes
   });
 
   it("re-checks SF, then deletes the contact + finalizes", async () => {

@@ -38,15 +38,16 @@ export const CHILD_PARTS_OBJECT = {
 export const SF_CONTACT_OBJECT = "FCR_Collision_Contacts__c";
 /** The SF object for a customer. */
 export const SF_CUSTOMER_OBJECT = "FCR_Collision_Accounts__c";
-/** A unit whose Salesforce Name carries a deletion marker — `-Delete` or `(DELETE)` (case-insensitive) — is one
- *  a human has explicitly flagged as a duplicate/junk record that SHOULD be deleted in Salesforce. #624: the
- *  day-30 purge only performs the irreversible SF delete of a still-live record when it is marked this way;
- *  every other still-live record is withheld + surfaced, never auto-deleted. Matches the real FCR convention
- *  (e.g. "McLane 220524(DELETE)", "WM 191683 -Delete"). */
+/** A unit whose Salesforce Name carries a deletion marker — a TRAILING `-Delete` or `(DELETE)` suffix
+ *  (case-insensitive) — is one a human has explicitly flagged as a duplicate/junk record that SHOULD be deleted
+ *  in Salesforce. #624: the day-30 purge only performs the irreversible SF delete of a still-live record when it
+ *  is marked this way; every other still-live record is withheld + surfaced, never auto-deleted. The marker is
+ *  anchored to the END of the Name so a mid-name occurrence (e.g. "pre-delete-bay") can't flip a live unit onto
+ *  the delete path (finder #6). Matches the real FCR convention: "McLane 220524(DELETE)", "WM 191683 -Delete". */
 export function isDupMarked(name) {
     if (!name)
         return false;
-    return /-\s*delete\b|\(\s*delete\s*\)/i.test(name);
+    return /(?:-\s*delete|\(\s*delete\s*\))\s*$/i.test(name);
 }
 /**
  * Purge every due record of one kind. Live: for each, re-check SF and WITHHOLD if still referenced; else
@@ -56,7 +57,15 @@ export function isDupMarked(name) {
 async function purgeDue(sfDelete, commit, client, opts, cfg) {
     const due = await cfg.loadDue(client);
     if (!opts.live) {
-        return { live: false, due: due.length, purged: 0, failed: 0, withheld: 0, errors: [], withheldItems: [], wouldPurge: due.map((i) => ({ kind: i.kind, id: i.id, label: i.label })) };
+        // Report-only: run the SAME withhold decision a live pass would (read-only SF probes, no writes) so the
+        // preview reflects #624 — a still-live unmarked unit shows under wouldWithhold, not wouldPurge (finder #1).
+        const wouldPurge = [];
+        const wouldWithhold = [];
+        for (const item of due) {
+            const held = item.sfId ? await cfg.shouldWithhold(item) : false;
+            (held ? wouldWithhold : wouldPurge).push({ kind: item.kind, id: item.id, label: item.label });
+        }
+        return { live: false, due: due.length, purged: 0, failed: 0, withheld: 0, errors: [], withheldItems: [], wouldPurge, wouldWithhold };
     }
     let purged = 0;
     let failed = 0;
