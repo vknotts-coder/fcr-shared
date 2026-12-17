@@ -532,10 +532,11 @@ describe("buildWhere — restrict scope (id restriction for a Following-style li
     expect(w.sql).not.toContain("11111111");
   });
 
-  it("applies NOTHING for an empty id set (caller short-circuits 'follows nothing' upstream)", () => {
+  it("emits an always-FALSE predicate for an EMPTY id set (follows nothing ⇒ zero rows, never everything)", () => {
     const w = buildWhere(widget, def, fieldsByKey, admin, { column: "id", ids: [] });
+    expect(w.sql).toContain("FALSE");
     expect(w.sql).not.toContain("= ANY");
-    expect(w.params).toEqual([]);
+    expect(w.params).toEqual([]); // no id param bound; the predicate is a literal FALSE
   });
 
   it("rejects a non-identifier restrict column (injection floor — ident guard)", () => {

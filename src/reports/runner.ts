@@ -270,10 +270,12 @@ export function buildWhere(
   // (1b) Explicit id restriction — a server-side scope (like owner-scope above), used to narrow the run to
   // a specific set of records (e.g. a "Following" view). NOT user-controllable and NOT part of def.filters,
   // so it needs no `id` column exposed to the builder and bypasses the operator vocabulary. The column is a
-  // code-authored identifier (ident-guarded); the ids bind as one array param. An empty id set applies
-  // nothing here — the caller is responsible for short-circuiting "follows nothing" to an empty result.
-  if (restrict && restrict.ids.length > 0) {
-    and.push(`${ident(obj.key)}.${ident(restrict.column)} = ANY(${p.push(restrict.ids)})`);
+  // code-authored identifier (ident-guarded); the ids bind as one array param. An EMPTY id set means
+  // "follows nothing" and emits an always-FALSE predicate so the list returns ZERO rows — NOT the full
+  // scope-visible table (which for a seesAll viewer would be everything). "No restriction at all" is
+  // expressed by passing no `restrict`, never by an empty id set.
+  if (restrict) {
+    and.push(restrict.ids.length > 0 ? `${ident(obj.key)}.${ident(restrict.column)} = ANY(${p.push(restrict.ids)})` : "FALSE");
   }
 
   // (2) The definition's filters, combined by the (validated) filter logic. Build a leaf — and its bound
@@ -462,12 +464,14 @@ export async function runReport(
   const { obj, def } = validated;
   const fieldsByKey = new Map(obj.fields.map((f) => [f.key, f]));
 
-  // The scoped WHERE, built ONCE and shared across every query path — baseWhere + owner-scope + any explicit
-  // id restriction (opts.restrict). Threading the SAME where everywhere keeps the restriction uniform across
-  // the tabular, summary and grand-total queries (a restricted list and its totals can't disagree).
-  const where = buildWhere(obj, def, fieldsByKey, principal, opts?.restrict);
-
   try {
+    // The scoped WHERE, built ONCE and shared across every query path — baseWhere + owner-scope + any
+    // explicit id restriction (opts.restrict). Threading the SAME where everywhere keeps the restriction
+    // uniform across the tabular, summary and grand-total queries (a restricted list and its totals can't
+    // disagree). Built INSIDE the try: buildWhere can throw (ident() on a malformed restrict.column / a bad
+    // registry identifier), and that must become the controlled generic error below, not an uncaught 500
+    // that echoes the offending identifier.
+    const where = buildWhere(obj, def, fieldsByKey, principal, opts?.restrict);
     if (def.summaries.length > 0) {
       const gq = buildSummaryQuery(obj, def, fieldsByKey, principal, where);
       const tq = buildSummaryTotalQuery(obj, def, fieldsByKey, principal, where);

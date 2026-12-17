@@ -197,7 +197,9 @@ export async function saveListViewPref(
 }
 
 /** Owner-scoped soft delete — reset this (object, view) to the default column order. A wrong owner/key is a
- *  no-op, never touches another user's pref. */
+ *  no-op, never touches another user's pref. NOTE: the saved SORT lives on this same row, so a reset also
+ *  clears the saved sort (reset = back to the view's defaults for both columns and sort). Callers that want
+ *  a columns-only reset should clear just the columns rather than soft-delete the row. */
 export async function deleteListViewPref(
   db: Queryable,
   accountId: string,
@@ -226,6 +228,13 @@ export async function deleteListViewPref(
  * `field` is NOT validated against the view's columns here (@fcr/core doesn't know an app's effective
  * column set); the reader re-validates it against the live columns, falling back to the default sort when
  * the saved field is gone — same advisory contract as the saved column order.
+ *
+ * ⚠ MIGRATION DEPENDENCY. This hard-depends on migration `202612171600_list_view_sort` (fcr-dispatch): it
+ * writes the `sort` jsonb column and relies on `columns` being nullable (the sort-only INSERT supplies no
+ * columns value). @fcr/core ships as immutable per-SHA tarballs each app pins independently, so a consuming
+ * app MUST have that migration applied to its fcr_core before repinning to >= 0.70.0 — otherwise every
+ * saveListViewSort call throws (`column "sort" does not exist`, or a NOT NULL violation on `columns`).
+ * (getListViewPref is safe pre-migration: `SELECT *` simply won't include a `sort` column, read back null.)
  */
 export async function saveListViewSort(
   db: Queryable,
