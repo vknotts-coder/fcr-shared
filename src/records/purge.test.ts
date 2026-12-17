@@ -149,6 +149,10 @@ describe("listPendingDeletes", () => {
     const out = await listPendingDeletes(client);
     expect(captured).toContain("pending_delete_purge_at > NOW()");
     expect(captured).toContain("FROM fcr_core.unit_contact"); // contacts now listed too
+    // #627: units carry their REAL sf_id (not NULL) so the Deleted-Records list can check SF liveness.
+    expect(captured).toMatch(/'truck'::text AS kind, id, sf_id,/);
+    expect(captured).toMatch(/'trailer'::text, id, sf_id,/);
+    expect(captured).not.toContain("NULL::text AS sf_id");
     expect(out).toEqual([{ kind: "contact", id: "c1", sfId: "003X", customerSfId: "001Y", unitNumber: "Jane", deletedBy: "Van", deletedAt: "2026-12-01T00:00:00Z", purgeAt: "2026-12-31T00:00:00Z" }]);
   });
 });
