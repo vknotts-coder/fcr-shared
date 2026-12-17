@@ -10,8 +10,19 @@ export type ListViewPref = {
     /** The subset of `columns` the user has turned OFF (show/hide, Track C). Always ⊆ `columns`. Empty for a
      *  legacy reorder-only pref — so an old row reads as "every column visible, in the saved order". */
     hidden: string[];
+    /** The user's saved sort for this (object, view): a field key + direction, or null when none is saved
+     *  (fall back to the view's default sort). Persisted independently of the columns via `saveListViewSort`
+     *  — an additive `sort` jsonb column — so a sort-only pref (no column customization) is valid. */
+    sort: ListViewSort | null;
     createdAt: string;
     updatedAt: string;
+};
+/** A saved list sort: a field key and direction. `field` is advisory (validated against the view's live
+ *  columns on read, like the column order) — a stored key no longer in the catalog is ignored and the
+ *  view's default sort applies, so a catalog change can never brick a list. */
+export type ListViewSort = {
+    field: string;
+    dir: "asc" | "desc";
 };
 /** A column arrangement as stored/accepted: the ordered keys, plus which of them are hidden. The bare
  *  `string[]` form is the Track B legacy shape (order only, nothing hidden) and stays accepted everywhere. */
@@ -55,6 +66,23 @@ export declare function saveListViewPref(db: Queryable, accountId: string, objec
 /** Owner-scoped soft delete — reset this (object, view) to the default column order. A wrong owner/key is a
  *  no-op, never touches another user's pref. */
 export declare function deleteListViewPref(db: Queryable, accountId: string, objectKey: string, viewSlug: string): Promise<void>;
+/**
+ * Upsert ONLY the user's saved SORT for one (object, view), leaving any saved columns untouched. Persisted
+ * on the SAME pref row as the columns (additive `sort` jsonb column); a sort-only pref is valid — `columns`
+ * is nullable and reads back as the view's default order.
+ *
+ * - A non-null sort upserts atomically on the partial-unique index `(owner_account_id, object_key,
+ *   view_slug) WHERE deleted_at IS NULL` (the same arbiter saveListViewPref uses), so a double-save is
+ *   idempotent + race-safe and a soft-deleted row (reset columns) re-inserts a fresh live row cleanly
+ *   rather than conflicting.
+ * - A null sort CLEARS the saved sort on an existing live row (UPDATE only — never creates an empty
+ *   sort-only row), so "sort is back to default" doesn't litter the table.
+ *
+ * `field` is NOT validated against the view's columns here (@fcr/core doesn't know an app's effective
+ * column set); the reader re-validates it against the live columns, falling back to the default sort when
+ * the saved field is gone — same advisory contract as the saved column order.
+ */
+export declare function saveListViewSort(db: Queryable, accountId: string, objectKey: string, viewSlug: string, sort: ListViewSort | null): Promise<void>;
 /**
  * PURE. Apply a user's saved column order onto a view's live catalog columns:
  *   1. take the saved keys that STILL exist in the catalog, in the saved order;
