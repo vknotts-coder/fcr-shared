@@ -22,9 +22,23 @@ export type ListViewPref = {
   /** The subset of `columns` the user has turned OFF (show/hide, Track C). Always ⊆ `columns`. Empty for a
    *  legacy reorder-only pref — so an old row reads as "every column visible, in the saved order". */
   hidden: string[];
+  /** The user's saved sort for this (object, view): the ORDERED list of sort terms (primary first), or null
+   *  when none is saved (fall back to the view's default sort). An array so it captures a multi-column sort
+   *  (@fcr/core's `def.sorts`, e.g. shift-click), not just the primary. Persisted independently of the
+   *  columns via `saveListViewSort` — an additive `sort` jsonb column — so a sort-only pref (no column
+   *  customization) is valid. Each term's `field` is advisory (re-validated against the view's live columns
+   *  on read, like the column order), so a catalog change can never brick a list. */
+  sort: ListViewSort[] | null;
   createdAt: string;
   updatedAt: string;
 };
+
+/** One term of a saved list sort: a field key + direction. The saved sort is an ORDERED array of these
+ *  (primary first) to mirror the engine's multi-column sort (`def.sorts`). */
+export type ListViewSort = { field: string; dir: "asc" | "desc" };
+
+/** Defensive cap on how many sort terms are stored/read — a list sort never legitimately has more. */
+const MAX_SORTS = 8;
 
 /** A column arrangement as stored/accepted: the ordered keys, plus which of them are hidden. The bare
  *  `string[]` form is the Track B legacy shape (order only, nothing hidden) and stays accepted everywhere. */
@@ -45,7 +59,8 @@ type Row = {
   owner_account_id: string;
   object_key: string;
   view_slug: string;
-  columns: unknown; // jsonb — a string[] by construction, re-validated on read
+  columns: unknown; // jsonb — a string[] by construction, re-validated on read (now nullable: a sort-only row)
+  sort: unknown; // jsonb — a { field, dir } by construction, re-validated on read; null when no saved sort
   created_at: string | Date;
   updated_at: string | Date;
 };
@@ -83,6 +98,38 @@ function normalizeArrangement(value: unknown): { order: string[]; hidden: string
   return { order: [], hidden: [] };
 }
 
+/** Coerce ONE raw term to a clean { field, dir }, or null. Field must be a non-empty, within-length string;
+ *  dir must be exactly "asc" or "desc". */
+function normalizeSortTerm(value: unknown): ListViewSort | null {
+  if (!value || typeof value !== "object") return null;
+  const field = (value as { field?: unknown }).field;
+  const dir = (value as { dir?: unknown }).dir;
+  if (typeof field !== "string") return null;
+  const key = field.trim();
+  if (!key || key.length > MAX_KEY_LEN) return null;
+  if (dir !== "asc" && dir !== "desc") return null;
+  return { field: key, dir };
+}
+
+/** Coerce a stored/incoming sort value to a clean ORDERED term array, or null. Accepts the array form
+ *  (the canonical multi-column shape) AND a single legacy object (wrapped into a one-element array). Drops
+ *  any malformed term, dedupes by field (first wins — a field can't sort two ways), caps at MAX_SORTS, and
+ *  returns null when nothing valid remains (⇒ the view's default sort applies). Advisory on both ends — the
+ *  app re-validates each field against the live columns on read. */
+function normalizeSorts(value: unknown): ListViewSort[] | null {
+  const raw = Array.isArray(value) ? value : value && typeof value === "object" ? [value] : [];
+  const seen = new Set<string>();
+  const out: ListViewSort[] = [];
+  for (const term of raw) {
+    const t = normalizeSortTerm(term);
+    if (!t || seen.has(t.field)) continue;
+    seen.add(t.field);
+    out.push(t);
+    if (out.length >= MAX_SORTS) break;
+  }
+  return out.length ? out : null;
+}
+
 function mapRow(r: Row): ListViewPref {
   const { order, hidden } = normalizeArrangement(r.columns);
   return {
@@ -92,6 +139,7 @@ function mapRow(r: Row): ListViewPref {
     viewSlug: r.view_slug,
     columns: order,
     hidden,
+    sort: normalizeSorts(r.sort),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -172,7 +220,9 @@ export async function saveListViewPref(
 }
 
 /** Owner-scoped soft delete — reset this (object, view) to the default column order. A wrong owner/key is a
- *  no-op, never touches another user's pref. */
+ *  no-op, never touches another user's pref. NOTE: the saved SORT lives on this same row, so a reset also
+ *  clears the saved sort (reset = back to the view's defaults for both columns and sort). Callers that want
+ *  a columns-only reset should clear just the columns rather than soft-delete the row. */
 export async function deleteListViewPref(
   db: Queryable,
   accountId: string,
@@ -183,6 +233,55 @@ export async function deleteListViewPref(
     `UPDATE fcr_core.list_view_pref SET deleted_at = now(), updated_at = now()
       WHERE owner_account_id = $1 AND object_key = $2 AND view_slug = $3 AND deleted_at IS NULL`,
     [accountId, objectKey, viewSlug],
+  );
+}
+
+/**
+ * Upsert ONLY the user's saved SORT for one (object, view), leaving any saved columns untouched. Persisted
+ * on the SAME pref row as the columns (additive `sort` jsonb column); a sort-only pref is valid — `columns`
+ * is nullable and reads back as the view's default order.
+ *
+ * - A non-null sort upserts atomically on the partial-unique index `(owner_account_id, object_key,
+ *   view_slug) WHERE deleted_at IS NULL` (the same arbiter saveListViewPref uses), so a double-save is
+ *   idempotent + race-safe and a soft-deleted row (reset columns) re-inserts a fresh live row cleanly
+ *   rather than conflicting.
+ * - A null/empty sort CLEARS the saved sort on an existing live row (UPDATE only — never creates an empty
+ *   sort-only row), so "sort is back to default" doesn't litter the table.
+ *
+ * `sort` is the ORDERED term array (primary first) — a multi-column sort is stored whole. Each `field` is
+ * NOT validated against the view's columns here (@fcr/core doesn't know an app's effective column set); the
+ * reader re-validates each against the live columns, falling back to the default sort when a saved field is
+ * gone — same advisory contract as the saved column order.
+ *
+ * ⚠ MIGRATION DEPENDENCY. This hard-depends on migration `202612171600_list_view_sort` (fcr-dispatch): it
+ * writes the `sort` jsonb column and relies on `columns` being nullable (the sort-only INSERT supplies no
+ * columns value). @fcr/core ships as immutable per-SHA tarballs each app pins independently, so a consuming
+ * app MUST have that migration applied to its fcr_core before repinning to >= 0.70.0 — otherwise every
+ * saveListViewSort call throws (`column "sort" does not exist`, or a NOT NULL violation on `columns`).
+ * (getListViewPref is safe pre-migration: `SELECT *` simply won't include a `sort` column, read back null.)
+ */
+export async function saveListViewSort(
+  db: Queryable,
+  accountId: string,
+  objectKey: string,
+  viewSlug: string,
+  sort: ListViewSort[] | null,
+): Promise<void> {
+  const clean = normalizeSorts(sort);
+  if (!clean) {
+    await db.query(
+      `UPDATE fcr_core.list_view_pref SET sort = NULL, updated_at = now()
+        WHERE owner_account_id = $1 AND object_key = $2 AND view_slug = $3 AND deleted_at IS NULL`,
+      [accountId, objectKey, viewSlug],
+    );
+    return;
+  }
+  await db.query(
+    `INSERT INTO fcr_core.list_view_pref (owner_account_id, object_key, view_slug, sort)
+     VALUES ($1, $2, $3, $4::jsonb)
+     ON CONFLICT (owner_account_id, object_key, view_slug) WHERE deleted_at IS NULL
+     DO UPDATE SET sort = EXCLUDED.sort, updated_at = now()`,
+    [accountId, objectKey, viewSlug, JSON.stringify(clean)],
   );
 }
 

@@ -60,12 +60,23 @@ export type WhereSql = {
     sql: string;
     params: unknown[];
 };
+/** A server-side restriction narrowing a run to a specific set of records — e.g. a "Following" view that
+ *  shows only the ids the viewer follows. Applied as an additional AND on `<base>.<column> = ANY($ids)`,
+ *  exactly like owner-scope: parameterized, NOT part of the user's definition, and NOT subject to the
+ *  builder's operator vocabulary, so a list can be scoped to an id set without exposing an `id` column to
+ *  the report/column builder. `column` is a code-authored identifier (ident-guarded); `ids` bind as one
+ *  array param. An empty `ids` applies nothing (the caller decides whether empty means "no rows" upstream). */
+export type RestrictScope = {
+    column: string;
+    ids: string[];
+};
 /**
- * The full WHERE: mandatory server-side scope (baseWhere + owner-scope) AND'd with the definition's
- * filters. Scope is applied here regardless of the definition — the security floor, not user-controllable.
- * The combined user-filter subtree is one AND element, so a user OR can never widen past the scope.
+ * The full WHERE: mandatory server-side scope (baseWhere + owner-scope [+ an explicit id restriction])
+ * AND'd with the definition's filters. Scope is applied here regardless of the definition — the security
+ * floor, not user-controllable. The combined user-filter subtree is one AND element, so a user OR can never
+ * widen past the scope.
  */
-export declare function buildWhere(obj: RegistryObject, def: ReportDefinition, fieldsByKey: Map<string, RegistryField>, principal: Principal): WhereSql;
+export declare function buildWhere(obj: RegistryObject, def: ReportDefinition, fieldsByKey: Map<string, RegistryField>, principal: Principal, restrict?: RestrictScope): WhereSql;
 export type BuiltQuery = {
     sql: string;
     params: unknown[];
@@ -106,6 +117,7 @@ export declare function validateReport(raw: unknown, principal: Principal, catal
  *  @fcr/core/reports — it imports no app module. */
 export declare function runReport(raw: unknown, principal: Principal, db: Queryable, catalog: RegistryObject[], opts?: {
     rowCap?: number;
+    restrict?: RestrictScope;
 }): Promise<RunOutcome>;
 export declare function sortSummaryRows(rows: SummaryRow[], columns: ReportColumn[], sort: ReportSort | null | undefined, groupKey?: string, groupOrder?: readonly string[]): SummaryRow[];
 //# sourceMappingURL=runner.d.ts.map

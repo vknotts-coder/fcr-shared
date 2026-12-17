@@ -10,6 +10,7 @@ import {
   toClientObject,
   validateReport,
   buildTabularQuery,
+  buildWhere,
   sortSummaryRows,
   runReport,
   REPORT_ROW_CAP,
@@ -515,5 +516,39 @@ describe("date cell coercion — neon hydrates a date column to a JS Date", () =
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect((out.result as TabularResult).rows[0].due).toBeNull();
+  });
+});
+
+describe("buildWhere — restrict scope (id restriction for a Following-style list)", () => {
+  const fieldsByKey = new Map(widget.fields.map((f) => [f.key, f] as [string, RegistryField]));
+  const def = { object: "widget", columns: ["name"], filters: [], summaries: [], filterLogic: null, groupBy: null, sort: null } as never;
+
+  it("adds a parameterized `<base>.<col> = ANY($n)` clause AND'd with the base scope", () => {
+    const ids = ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"];
+    const w = buildWhere(widget, def, fieldsByKey, admin, { column: "id", ids });
+    expect(w.sql).toContain(`"widget"."id" = ANY($1)`);
+    expect(w.sql).toContain("(deleted_at IS NULL AND is_test = false)"); // baseWhere still applied
+    expect(w.params).toEqual([ids]); // the id set is ONE bound array param, never in the SQL text
+    expect(w.sql).not.toContain("11111111");
+  });
+
+  it("emits an always-FALSE predicate for an EMPTY id set (follows nothing ⇒ zero rows, never everything)", () => {
+    const w = buildWhere(widget, def, fieldsByKey, admin, { column: "id", ids: [] });
+    expect(w.sql).toContain("FALSE");
+    expect(w.sql).not.toContain("= ANY");
+    expect(w.params).toEqual([]); // no id param bound; the predicate is a literal FALSE
+  });
+
+  it("rejects a non-identifier restrict column (injection floor — ident guard)", () => {
+    expect(() => buildWhere(widget, def, fieldsByKey, admin, { column: "id; drop table x", ids: ["x"] })).toThrow(/unsafe identifier/);
+  });
+
+  it("keeps the id restriction AND'd ahead of a user filter's bound param ($n ordering holds)", () => {
+    const ids = ["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"];
+    const fdef = { object: "widget", columns: ["name"], filters: [{ field: "name", op: "eq", value: "Acme" }], summaries: [], filterLogic: null, groupBy: null, sort: null } as never;
+    const w = buildWhere(widget, fdef, fieldsByKey, admin, { column: "id", ids });
+    expect(w.sql).toContain(`"widget"."id" = ANY($1)`); // restrict param pushed first
+    expect(w.sql).toContain(`"widget"."name" = $2`); // user filter param follows
+    expect(w.params).toEqual([ids, "Acme"]);
   });
 });

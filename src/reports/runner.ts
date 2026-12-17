@@ -232,16 +232,26 @@ function collectRefs(node: LogicNode, out: Set<number> = new Set<number>()): Set
 
 export type WhereSql = { sql: string; params: unknown[] };
 
+/** A server-side restriction narrowing a run to a specific set of records — e.g. a "Following" view that
+ *  shows only the ids the viewer follows. Applied as an additional AND on `<base>.<column> = ANY($ids)`,
+ *  exactly like owner-scope: parameterized, NOT part of the user's definition, and NOT subject to the
+ *  builder's operator vocabulary, so a list can be scoped to an id set without exposing an `id` column to
+ *  the report/column builder. `column` is a code-authored identifier (ident-guarded); `ids` bind as one
+ *  array param. An empty `ids` applies nothing (the caller decides whether empty means "no rows" upstream). */
+export type RestrictScope = { column: string; ids: string[] };
+
 /**
- * The full WHERE: mandatory server-side scope (baseWhere + owner-scope) AND'd with the definition's
- * filters. Scope is applied here regardless of the definition — the security floor, not user-controllable.
- * The combined user-filter subtree is one AND element, so a user OR can never widen past the scope.
+ * The full WHERE: mandatory server-side scope (baseWhere + owner-scope [+ an explicit id restriction])
+ * AND'd with the definition's filters. Scope is applied here regardless of the definition — the security
+ * floor, not user-controllable. The combined user-filter subtree is one AND element, so a user OR can never
+ * widen past the scope.
  */
 export function buildWhere(
   obj: RegistryObject,
   def: ReportDefinition,
   fieldsByKey: Map<string, RegistryField>,
   principal: Principal,
+  restrict?: RestrictScope,
 ): WhereSql {
   const p = new Params();
   const and: string[] = [];
@@ -255,6 +265,17 @@ export function buildWhere(
   const seesAll = obj.seesAllCapability ? obj.seesAllCapability(principal) : false;
   if (obj.ownerField && !seesAll) {
     and.push(`${ident(obj.key)}.${ident(obj.ownerField)} = ${p.push(principal.accountId)}`);
+  }
+
+  // (1b) Explicit id restriction — a server-side scope (like owner-scope above), used to narrow the run to
+  // a specific set of records (e.g. a "Following" view). NOT user-controllable and NOT part of def.filters,
+  // so it needs no `id` column exposed to the builder and bypasses the operator vocabulary. The column is a
+  // code-authored identifier (ident-guarded); the ids bind as one array param. An EMPTY id set means
+  // "follows nothing" and emits an always-FALSE predicate so the list returns ZERO rows — NOT the full
+  // scope-visible table (which for a seesAll viewer would be everything). "No restriction at all" is
+  // expressed by passing no `restrict`, never by an empty id set.
+  if (restrict) {
+    and.push(restrict.ids.length > 0 ? `${ident(obj.key)}.${ident(restrict.column)} = ANY(${p.push(restrict.ids)})` : "FALSE");
   }
 
   // (2) The definition's filters, combined by the (validated) filter logic. Build a leaf — and its bound
@@ -435,7 +456,7 @@ export async function runReport(
   principal: Principal,
   db: Queryable,
   catalog: RegistryObject[],
-  opts?: { rowCap?: number },
+  opts?: { rowCap?: number; restrict?: RestrictScope },
 ): Promise<RunOutcome> {
   const rowCap = opts?.rowCap ?? REPORT_ROW_CAP; // export routes pass EXPORT_ROW_CAP; on-screen runs use the default
   const validated = validateReport(raw, principal, catalog);
@@ -444,8 +465,14 @@ export async function runReport(
   const fieldsByKey = new Map(obj.fields.map((f) => [f.key, f]));
 
   try {
+    // The scoped WHERE, built ONCE and shared across every query path — baseWhere + owner-scope + any
+    // explicit id restriction (opts.restrict). Threading the SAME where everywhere keeps the restriction
+    // uniform across the tabular, summary and grand-total queries (a restricted list and its totals can't
+    // disagree). Built INSIDE the try: buildWhere can throw (ident() on a malformed restrict.column / a bad
+    // registry identifier), and that must become the controlled generic error below, not an uncaught 500
+    // that echoes the offending identifier.
+    const where = buildWhere(obj, def, fieldsByKey, principal, opts?.restrict);
     if (def.summaries.length > 0) {
-      const where = buildWhere(obj, def, fieldsByKey, principal); // build the scoped WHERE once, share it
       const gq = buildSummaryQuery(obj, def, fieldsByKey, principal, where);
       const tq = buildSummaryTotalQuery(obj, def, fieldsByKey, principal, where);
       const [grouped, total] = await Promise.all([
@@ -460,7 +487,6 @@ export async function runReport(
       // query (same scoped WHERE, no GROUP BY — reuses the summary grand-total machinery via a shadow def
       // whose `summaries` are the grandTotals). The detail rows are unaffected by the aggregates. Build the
       // scoped WHERE ONCE and thread it into both builders (mirrors the summary path above).
-      const where = buildWhere(obj, def, fieldsByKey, principal);
       const shadow: ReportDefinition = { ...def, summaries: gt };
       const q = buildTabularQuery(obj, def, fieldsByKey, principal, rowCap, where);
       const tq = buildSummaryTotalQuery(obj, shadow, fieldsByKey, principal, where);
@@ -472,7 +498,7 @@ export async function runReport(
       const totals = buildTabularTotals(shadow, fieldsByKey, tot.rows[0]);
       return { ok: true, result: buildTabular(obj, def, fieldsByKey, truncated ? main.rows.slice(0, rowCap) : main.rows, truncated, rowCap, totals) };
     }
-    const q = buildTabularQuery(obj, def, fieldsByKey, principal, rowCap);
+    const q = buildTabularQuery(obj, def, fieldsByKey, principal, rowCap, where);
     const { rows } = await db.query<Record<string, unknown>>(q.sql, q.params);
     const truncated = rows.length > rowCap;
     return { ok: true, result: buildTabular(obj, def, fieldsByKey, truncated ? rows.slice(0, rowCap) : rows, truncated, rowCap) };
