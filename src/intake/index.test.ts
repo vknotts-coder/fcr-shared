@@ -290,6 +290,24 @@ describe("dedupe guard", () => {
     expect(hits).toEqual([]);
     expect(calls).toHaveLength(0);
   });
+  it("#628: flags a SOFT-DELETED match deleted:true and queries live-first (ORDER BY deleted), not deleted_at IS NULL", async () => {
+    const { db, calls } = fakeDb((text) => {
+      if (text.includes("fcr_core.trailer") && text.includes("full_vin"))
+        return {
+          rows: [
+            { id: "11111111-1111-1111-1111-111111111111", sf_name: "LIVE", deleted: false },
+            { id: "22222222-2222-2222-2222-222222222222", sf_name: "DEL", deleted: true },
+          ],
+        };
+      return { rows: [] };
+    });
+    const hits = await findDuplicates(trailerSpec, { full_vin: "1hgcm82633a", sf_name: "NEW" }, db);
+    expect(hits.find((h) => h.sfName === "LIVE")).toMatchObject({ matchedOn: "vin", deleted: false });
+    expect(hits.find((h) => h.sfName === "DEL")).toMatchObject({ matchedOn: "vin", deleted: true });
+    const vinCall = calls.find((c) => c.text.includes("fcr_core.trailer") && c.text.includes("full_vin"));
+    expect(vinCall?.text).toContain("ORDER BY deleted"); // live-first so the LIMIT never drops a live hit
+    expect(vinCall?.text).not.toContain("deleted_at IS NULL"); // deleted matches are now INCLUDED, flagged
+  });
 });
 
 describe("createUnit", () => {

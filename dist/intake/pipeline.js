@@ -57,12 +57,17 @@ async function checkReferences(spec, edits, before, db, skipColumns) {
     return (await Promise.all(checks)).filter((e) => e !== null);
 }
 /**
- * The dedupe guard. Given the about-to-be-written columns, looks for existing non-deleted
- * units that likely duplicate this one: a VIN match across BOTH unit tables, and a same-table
- * unit-number (sf_name) match. Returns the hits so the caller can surface "possible duplicate
- * → open it / create anyway"; it never blocks on its own. VIN can't be a DB unique constraint
- * (often blank at "Awaiting Pickup Info", split across two tables), so this app-level check at
- * the single create chokepoint is how the fleet stays dedupe'd.
+ * The dedupe guard. Given the about-to-be-written columns, looks for existing units that likely
+ * duplicate this one: a VIN match across BOTH unit tables, and a same-table unit-number (sf_name)
+ * match. Returns the hits so the caller can surface "possible duplicate → open it / create anyway";
+ * it never blocks on its own. VIN can't be a DB unique constraint (often blank at "Awaiting Pickup
+ * Info", split across two tables), so this app-level check at the single create chokepoint is how
+ * the fleet stays dedupe'd.
+ *
+ * #628 — SOFT-DELETED matches are included too, flagged `deleted: true`, so intake warns before a
+ * user re-creates a unit whose entry still exists (deleted in-app but not yet purged from Salesforce —
+ * the McLane 220524 phantom). Live matches are listed first (ORDER BY the deleted flag), so the
+ * LIMIT never drops a live hit in favor of a deleted one.
  */
 export async function findDuplicates(spec, cols, db) {
     const hits = [];
@@ -71,25 +76,25 @@ export async function findDuplicates(spec, cols, db) {
     if (typeof vin === "string" && vin.trim()) {
         const v = vin.trim().toUpperCase();
         for (const t of VIN_TABLES) {
-            const r = await db.query(`SELECT id, sf_name FROM fcr_core.${t.table}
-          WHERE UPPER(TRIM(${t.vinCol})) = $1 AND deleted_at IS NULL LIMIT 5`, [v]);
+            const r = await db.query(`SELECT id, sf_name, (deleted_at IS NOT NULL) AS deleted FROM fcr_core.${t.table}
+          WHERE UPPER(TRIM(${t.vinCol})) = $1 ORDER BY deleted LIMIT 5`, [v]);
             for (const row of r.rows) {
                 if (seen.has(row.id))
                     continue;
                 seen.add(row.id);
-                hits.push({ unitType: t.unitType, id: row.id, sfName: row.sf_name, matchedOn: "vin" });
+                hits.push({ unitType: t.unitType, id: row.id, sfName: row.sf_name, matchedOn: "vin", deleted: row.deleted });
             }
         }
     }
     const name = cols[spec.nameColumn];
     if (typeof name === "string" && name.trim()) {
-        const r = await db.query(`SELECT id, sf_name FROM fcr_core.${spec.table}
-        WHERE UPPER(TRIM(${spec.nameColumn})) = $1 AND deleted_at IS NULL LIMIT 5`, [name.trim().toUpperCase()]);
+        const r = await db.query(`SELECT id, sf_name, (deleted_at IS NOT NULL) AS deleted FROM fcr_core.${spec.table}
+        WHERE UPPER(TRIM(${spec.nameColumn})) = $1 ORDER BY deleted LIMIT 5`, [name.trim().toUpperCase()]);
         for (const row of r.rows) {
             if (seen.has(row.id))
                 continue;
             seen.add(row.id);
-            hits.push({ unitType: spec.unitType, id: row.id, sfName: row.sf_name, matchedOn: "name" });
+            hits.push({ unitType: spec.unitType, id: row.id, sfName: row.sf_name, matchedOn: "name", deleted: row.deleted });
         }
     }
     return hits;
