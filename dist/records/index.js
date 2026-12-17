@@ -11,6 +11,6 @@
 export { RECOVERY_WINDOW_DAYS, isUnitKind, countBlockers, blockerGuard, unitDeleteBlockers, softDeleteUnit, restoreUnit, } from "./delete.js";
 export { customerDeleteBlockers, softDeleteCustomer, restoreCustomer, } from "./customer-delete.js";
 export { listCustomerContacts, findContactReferences, softDeleteContact, restoreContact, } from "./contact-delete.js";
-export { SF_OBJECT, CHILD_PARTS_OBJECT, SF_CONTACT_OBJECT, SF_CUSTOMER_OBJECT, purgeDueUnits, purgeDueContacts, purgeDueCustomers, listPendingDeletes, } from "./purge.js";
+export { SF_OBJECT, CHILD_PARTS_OBJECT, SF_CONTACT_OBJECT, SF_CUSTOMER_OBJECT, isDupMarked, purgeDueUnits, purgeDueContacts, purgeDueCustomers, listPendingDeletes, } from "./purge.js";
 export { recordDeleteUsers, canDeleteRecords, } from "./flags.js";
 export { APPROVED_TRIGGER_BY_TYPE, APPROVED_STATUS, APPROVED_SOURCE_STATUS, decideApprovedMove, } from "./approve.js";

@@ -46,6 +46,7 @@ export {
 export {
   type SfDelete,
   type SfHasChildren,
+  type SfUnitLiveName,
   type SfContactReferenced,
   type SfCustomerHasChildren,
   type DeletableKind,
@@ -55,6 +56,7 @@ export {
   CHILD_PARTS_OBJECT,
   SF_CONTACT_OBJECT,
   SF_CUSTOMER_OBJECT,
+  isDupMarked,
   purgeDueUnits,
   purgeDueContacts,
   purgeDueCustomers,

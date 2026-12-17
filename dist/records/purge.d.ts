@@ -12,6 +12,16 @@ export declare const SF_CUSTOMER_OBJECT = "FCR_Collision_Accounts__c";
 export type SfDelete = (sfObject: string, sfId: string) => Promise<void>;
 /** True when the unit still has a LIVE Salesforce back-order part (queried in SF directly). */
 export type SfHasChildren = (kind: UnitKind, sfId: string) => Promise<boolean>;
+/** The unit's Salesforce Name if the record is STILL LIVE in SF, or `null` when it is gone (deleted / absent).
+ *  Used by the #624 purge safety net: a still-live record is never auto-deleted unless it is explicitly
+ *  dup-marked — see `isDupMarked` + `purgeDueUnits`. */
+export type SfUnitLiveName = (kind: UnitKind, sfId: string) => Promise<string | null>;
+/** A unit whose Salesforce Name carries a deletion marker — `-Delete` or `(DELETE)` (case-insensitive) — is one
+ *  a human has explicitly flagged as a duplicate/junk record that SHOULD be deleted in Salesforce. #624: the
+ *  day-30 purge only performs the irreversible SF delete of a still-live record when it is marked this way;
+ *  every other still-live record is withheld + surfaced, never auto-deleted. Matches the real FCR convention
+ *  (e.g. "McLane 220524(DELETE)", "WM 191683 -Delete"). */
+export declare function isDupMarked(name: string | null | undefined): boolean;
 /** True when a unit in SALESFORCE still references this contact (so the reassignment hasn't landed). */
 export type SfContactReferenced = (contactSfId: string) => Promise<boolean>;
 /** True when ANY FCR child (truck / trailer / contact) in SALESFORCE still references this customer — so the
@@ -45,8 +55,16 @@ export type PurgeSummary = {
         label: string | null;
     }[];
 };
-/** Purge UNITS (truck/trailer): withhold on a live SF back-order part (master-detail → DELETE would cascade). */
-export declare function purgeDueUnits(sfDelete: SfDelete, sfHasChildren: SfHasChildren, commit: CommitWithEvent, client: Queryable, opts: {
+/**
+ * Purge UNITS (truck/trailer). #624 safety net — the irreversible SF delete fires ONLY when the record is
+ * already gone in SF or EXPLICITLY dup-marked; every other still-live record is WITHHELD + surfaced, never
+ * auto-deleted. A one-click in-app delete of a "clean" (no app-history) but genuinely-active SF unit must not
+ * silently erase it from Salesforce 30 days later (the McLane 220524 / RUAN R41388 incident, 2026-12). Withhold
+ * when the SF record is still live AND (it is unmarked OR — for a marked one — it still has a live SF back-order
+ * part whose master-detail would cascade on delete). A record gone in SF (sfUnitLiveName → null) takes the
+ * finalize path (sfDelete is idempotent on an absent id).
+ */
+export declare function purgeDueUnits(sfDelete: SfDelete, sfHasChildren: SfHasChildren, sfUnitLiveName: SfUnitLiveName, commit: CommitWithEvent, client: Queryable, opts: {
     live: boolean;
 }): Promise<PurgeSummary>;
 /** Purge CONTACTS: before the DELETE, re-check SF that no unit still references the contact (the reassignment's

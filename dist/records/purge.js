@@ -38,6 +38,16 @@ export const CHILD_PARTS_OBJECT = {
 export const SF_CONTACT_OBJECT = "FCR_Collision_Contacts__c";
 /** The SF object for a customer. */
 export const SF_CUSTOMER_OBJECT = "FCR_Collision_Accounts__c";
+/** A unit whose Salesforce Name carries a deletion marker — `-Delete` or `(DELETE)` (case-insensitive) — is one
+ *  a human has explicitly flagged as a duplicate/junk record that SHOULD be deleted in Salesforce. #624: the
+ *  day-30 purge only performs the irreversible SF delete of a still-live record when it is marked this way;
+ *  every other still-live record is withheld + surfaced, never auto-deleted. Matches the real FCR convention
+ *  (e.g. "McLane 220524(DELETE)", "WM 191683 -Delete"). */
+export function isDupMarked(name) {
+    if (!name)
+        return false;
+    return /-\s*delete\b|\(\s*delete\s*\)/i.test(name);
+}
 /**
  * Purge every due record of one kind. Live: for each, re-check SF and WITHHOLD if still referenced; else
  * SF-delete (SF-first — a real SF error leaves it pending to retry) then finalize core. No sf_id ⇒ skip SF and
@@ -97,8 +107,16 @@ async function rescheduleRow(commit, item, table, resourceType) {
         params: [item.id, String(RECOVERY_WINDOW_DAYS)],
     });
 }
-/** Purge UNITS (truck/trailer): withhold on a live SF back-order part (master-detail → DELETE would cascade). */
-export async function purgeDueUnits(sfDelete, sfHasChildren, commit, client, opts) {
+/**
+ * Purge UNITS (truck/trailer). #624 safety net — the irreversible SF delete fires ONLY when the record is
+ * already gone in SF or EXPLICITLY dup-marked; every other still-live record is WITHHELD + surfaced, never
+ * auto-deleted. A one-click in-app delete of a "clean" (no app-history) but genuinely-active SF unit must not
+ * silently erase it from Salesforce 30 days later (the McLane 220524 / RUAN R41388 incident, 2026-12). Withhold
+ * when the SF record is still live AND (it is unmarked OR — for a marked one — it still has a live SF back-order
+ * part whose master-detail would cascade on delete). A record gone in SF (sfUnitLiveName → null) takes the
+ * finalize path (sfDelete is idempotent on an absent id).
+ */
+export async function purgeDueUnits(sfDelete, sfHasChildren, sfUnitLiveName, commit, client, opts) {
     return purgeDue(sfDelete, commit, client, opts, {
         loadDue: async (c) => {
             const { rows } = await c.query(`SELECT 'truck'::text AS kind, id, sf_id, sf_name, pending_delete_by
@@ -109,7 +127,19 @@ export async function purgeDueUnits(sfDelete, sfHasChildren, commit, client, opt
             return rows.map((r) => ({ kind: r.kind, id: r.id, sfId: r.sf_id, label: r.sf_name, deletedBy: r.pending_delete_by }));
         },
         sfObjectFor: (i) => SF_OBJECT[i.kind],
-        shouldWithhold: (i) => (i.sfId ? sfHasChildren(i.kind, i.sfId) : Promise.resolve(false)),
+        shouldWithhold: async (i) => {
+            if (!i.sfId)
+                return false; // no SF record to protect or delete → finalize core only
+            const kind = i.kind;
+            const liveName = await sfUnitLiveName(kind, i.sfId);
+            if (liveName === null)
+                return false; // already gone in SF → let the (idempotent) delete + finalize run
+            // Still LIVE in SF. #624: never auto-delete a live, unmarked record — withhold + surface it.
+            if (!isDupMarked(liveName))
+                return true;
+            // A dup-marked live record IS meant to be deleted; still withhold if a master-detail child would cascade.
+            return sfHasChildren(kind, i.sfId);
+        },
         finalize: (commit, i) => finalizeRow(commit, i, i.kind, i.kind, SF_OBJECT[i.kind]),
         reschedule: (commit, i) => rescheduleRow(commit, i, i.kind, i.kind),
     });
