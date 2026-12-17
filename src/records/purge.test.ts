@@ -37,6 +37,16 @@ describe("purgeDueUnits — dry run (not live)", () => {
     expect(sf).not.toHaveBeenCalled();
     expect(c).not.toHaveBeenCalled();
   });
+
+  it("dry-run CONTAINS a probe error per-item (a throwing SF probe can't abort the whole preview) — re-review regression guard", async () => {
+    // #624 contract requires sfUnitLiveName to THROW on uncertainty; the dry-run loop must contain that per item
+    // exactly as the live loop does, or one transient SF error wipes the whole report. NEGATIVE CONTROL: without
+    // the try/catch this call REJECTS instead of returning.
+    const throwingLive: SfUnitLiveName = vi.fn(async () => { throw new Error("SF 503: SERVER_UNAVAILABLE"); });
+    const r = await purgeDueUnits(okSf(), noChildren(), throwingLive, commit(), fakeClient([[DUE, oneTruck]]), { live: false });
+    expect(r).toMatchObject({ live: false, due: 1, failed: 1, wouldPurge: [], wouldWithhold: [] });
+    expect(r.errors[0]).toMatchObject({ kind: "truck", id: "u1" });
+  });
 });
 
 describe("purgeDueUnits — live (#624 safety net)", () => {

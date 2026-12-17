@@ -134,11 +134,19 @@ async function purgeDue(sfDelete: SfDelete, commit: CommitWithEvent, client: Que
     // preview reflects #624 — a still-live unmarked unit shows under wouldWithhold, not wouldPurge (finder #1).
     const wouldPurge: NonNullable<PurgeSummary["wouldPurge"]> = [];
     const wouldWithhold: NonNullable<PurgeSummary["wouldWithhold"]> = [];
+    const errors: PurgeSummary["errors"] = [];
     for (const item of due) {
-      const held = item.sfId ? await cfg.shouldWithhold(item) : false;
-      (held ? wouldWithhold : wouldPurge).push({ kind: item.kind, id: item.id, label: item.label });
+      // Per-item containment, mirroring the live loop below: the #624 contract requires the SF probes to THROW on
+      // any uncertainty, so without this try/catch one transient SF error on the first row would reject the whole
+      // preview (and collapse the route's units+contacts+customers into one detail-less 500).
+      try {
+        const held = item.sfId ? await cfg.shouldWithhold(item) : false;
+        (held ? wouldWithhold : wouldPurge).push({ kind: item.kind, id: item.id, label: item.label });
+      } catch (e) {
+        errors.push({ kind: item.kind, id: item.id, error: e instanceof Error ? e.message : String(e) });
+      }
     }
-    return { live: false, due: due.length, purged: 0, failed: 0, withheld: 0, errors: [], withheldItems: [], wouldPurge, wouldWithhold };
+    return { live: false, due: due.length, purged: 0, failed: errors.length, withheld: 0, errors, withheldItems: [], wouldPurge, wouldWithhold };
   }
   let purged = 0;
   let failed = 0;
