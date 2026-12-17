@@ -60,6 +60,14 @@ export type ReportDefinition = {
      */
     grandTotals?: ReportSummary[];
     sort?: ReportSort | null;
+    /**
+     * Multi-column sort (TABULAR only), highest-priority key first — e.g. [customer asc, status asc] groups
+     * rows by customer, then orders within each customer by status. When present and non-empty it SUPERSEDES
+     * `sort` in the tabular runner; `sort` stays the single-key back-compat path (by convention sorts[0]
+     * mirrors it). Each key must name a SELECTED column and still honors that field's `sortExpr` (domain
+     * rank, e.g. status pipeline order). Capped at MAX_SORTS.
+     */
+    sorts?: ReportSort[] | null;
 };
 export type LogicNode = {
     op: "num";
@@ -89,6 +97,7 @@ export declare const EXPORT_ROW_CAP = 100000;
 export declare const MAX_COLUMNS = 60;
 export declare const MAX_FILTERS = 40;
 export declare const MAX_SUMMARIES = 20;
+export declare const MAX_SORTS = 4;
 export type ValidationResult = {
     ok: true;
     def: ReportDefinition;

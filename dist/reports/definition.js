@@ -118,6 +118,7 @@ export const EXPORT_ROW_CAP = 100_000;
 export const MAX_COLUMNS = 60;
 export const MAX_FILTERS = 40;
 export const MAX_SUMMARIES = 20;
+export const MAX_SORTS = 4;
 // ── Shape validation (hand-rolled; replaces scshop's zod schema, same strict semantics) ──────────
 // Runtime membership check for shape validation — derived from the one ALL_OPERATORS list above, so it
 // can never drift from the FilterOperator union.
@@ -174,7 +175,7 @@ function parseRawDefinition(raw) {
     const errors = [];
     if (!isObject(raw))
         return { ok: false, errors: ["definition must be an object"] };
-    rejectUnknownKeys(raw, ["object", "columns", "filters", "filterLogic", "groupBy", "summaries", "grandTotals", "sort"], "definition", errors);
+    rejectUnknownKeys(raw, ["object", "columns", "filters", "filterLogic", "groupBy", "summaries", "grandTotals", "sort", "sorts"], "definition", errors);
     if (!isNonEmptyString(raw.object))
         errors.push("object: required non-empty string");
     const columns = [];
@@ -283,6 +284,38 @@ function parseRawDefinition(raw) {
     else {
         sort = raw.sort;
     }
+    // Multi-column sort — an ordered list of { field, dir }, highest-priority first (tabular only; the
+    // semantic pass below rejects it in summary mode and checks each key names a selected column).
+    let sorts;
+    if (raw.sorts !== undefined && raw.sorts !== null) {
+        if (!Array.isArray(raw.sorts)) {
+            errors.push("sorts: must be an array");
+        }
+        else if (raw.sorts.length > MAX_SORTS) {
+            errors.push(`sorts: at most ${MAX_SORTS}`);
+        }
+        else {
+            const parsed = [];
+            raw.sorts.forEach((s, i) => {
+                if (!isObject(s)) {
+                    errors.push(`sorts[${i}]: must be an object`);
+                    return;
+                }
+                rejectUnknownKeys(s, ["field", "dir"], `sorts[${i}]`, errors);
+                const dirOk = s.dir === "asc" || s.dir === "desc";
+                if (!isNonEmptyString(s.field))
+                    errors.push(`sorts[${i}].field: required non-empty string`);
+                if (!dirOk)
+                    errors.push(`sorts[${i}].dir: must be asc|desc`);
+                if (isNonEmptyString(s.field) && dirOk)
+                    parsed.push({ field: s.field, dir: s.dir });
+            });
+            sorts = parsed;
+        }
+    }
+    else {
+        sorts = raw.sorts;
+    }
     if (errors.length)
         return { ok: false, errors };
     return {
@@ -296,6 +329,7 @@ function parseRawDefinition(raw) {
             summaries,
             grandTotals,
             sort,
+            sorts,
         },
     };
 }
@@ -460,8 +494,9 @@ export function validateDefinition(raw, obj) {
             errors.push(`duplicate grandTotal field (a tabular footer shows one total per column): ${gtField}`);
     }
     // Sort: field exists. In tabular it must be a selected column; in summary it may be the group or a
-    // summary key (validated loosely — the runner sorts what it has).
-    if (d.sort) {
+    // summary key (validated loosely — the runner sorts what it has). Skipped when a non-empty `sorts`
+    // supersedes it (the runner ignores `sort` then), so a stale single `sort` can't reject a multi-sort def.
+    if (d.sort && !(d.sorts && d.sorts.length)) {
         const meta = field(d.sort.field);
         const isSummaryKey = isSummary && (d.sort.field === d.groupBy?.field || d.summaries.some((s) => summaryKey(s) === d.sort.field));
         if (isSummary) {
@@ -479,6 +514,21 @@ export function validateDefinition(raw, obj) {
                 errors.push(`sort field must be a selected column: ${d.sort.field}`);
         }
     }
+    // Multi-column sort: tabular only; each key must name a selected column (same floor as the single-sort
+    // tabular branch). The runner uses `sorts` over `sort` when present, so hold it to the same rule.
+    if (d.sorts && d.sorts.length) {
+        if (isSummary) {
+            errors.push("sorts (multi-column sort) is only supported in tabular reports");
+        }
+        else {
+            for (const s of d.sorts) {
+                if (!field(s.field))
+                    errors.push(`unknown sort field: ${s.field}`);
+                else if (!d.columns.includes(s.field))
+                    errors.push(`sort field must be a selected column: ${s.field}`);
+            }
+        }
+    }
     if (errors.length)
         return { ok: false, errors };
     return {
@@ -492,6 +542,10 @@ export function validateDefinition(raw, obj) {
             summaries: dedupeBy(d.summaries, summaryKey), // dedupe — two identical aggregates collapse to one column
             grandTotals: dedupeBy(grandTotals, summaryKey), // same dedupe as summaries (one footer cell per field+agg)
             sort: d.sort ?? null,
+            // Dedupe by field (keep first = highest priority), mirroring columns/summaries/grandTotals: a client
+            // building `sorts` by shift-clicking headers could submit the same field twice; a second ORDER BY term
+            // on the same field is a no-op (or a contradictory asc+desc), so collapse to the first.
+            sorts: d.sorts && d.sorts.length ? dedupeBy(d.sorts, (s) => s.field) : null,
         },
     };
 }
