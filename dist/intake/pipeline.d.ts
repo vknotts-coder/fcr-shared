@@ -26,5 +26,19 @@ export declare function createUnits(spec: IntakeSpec, customer: CustomerInput, c
  * effective state, and writes the row + audit event atomically with an optimistic-concurrency
  * guard (the before-image's updated_at), so a concurrent edit can't be silently lost.
  */
+/** When a unit's active-leg STATUS says the customer is handling the move — "Customer Drop Off" on the
+ *  pickup leg, "Awaiting Customer Pickup" on the delivery leg — the unit should also carry the matching
+ *  leg ARRANGEMENT, because the arrangement column is a DISPATCH_COLS (forward-overwrite-guarded) column
+ *  that survives in fcr_core even if the status push to Salesforce later dead-letters, whereas a bare
+ *  status edit can be pulled back by the SF→core forward sync. Co-stamping it is what keeps the unit off
+ *  dispatch's board DURABLY (fcr-dispatch `isCustomerHandled` reads these arrangement columns). Returns the
+ *  column + value to co-stamp, or null for any non-customer-handled status / non-unit table. Trucks carry
+ *  the arrangement on the `*_tow_drive` mode columns; trailers have no tow_drive columns, so they use the
+ *  `*_driver` arrangement slot (which `isCustomerHandled` also reads). */
+export type CustomerHandledStamp = {
+    col: string;
+    value: string;
+};
+export declare function customerHandledArrangement(table: string, status: string | null | undefined): CustomerHandledStamp | null;
 export declare function updateUnit(spec: IntakeSpec, id: string, formData: FormData, actor: Actor, db: Queryable): Promise<SaveResult>;
 //# sourceMappingURL=pipeline.d.ts.map

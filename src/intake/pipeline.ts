@@ -369,6 +369,28 @@ export async function createUnits(
  * effective state, and writes the row + audit event atomically with an optimistic-concurrency
  * guard (the before-image's updated_at), so a concurrent edit can't be silently lost.
  */
+/** When a unit's active-leg STATUS says the customer is handling the move — "Customer Drop Off" on the
+ *  pickup leg, "Awaiting Customer Pickup" on the delivery leg — the unit should also carry the matching
+ *  leg ARRANGEMENT, because the arrangement column is a DISPATCH_COLS (forward-overwrite-guarded) column
+ *  that survives in fcr_core even if the status push to Salesforce later dead-letters, whereas a bare
+ *  status edit can be pulled back by the SF→core forward sync. Co-stamping it is what keeps the unit off
+ *  dispatch's board DURABLY (fcr-dispatch `isCustomerHandled` reads these arrangement columns). Returns the
+ *  column + value to co-stamp, or null for any non-customer-handled status / non-unit table. Trucks carry
+ *  the arrangement on the `*_tow_drive` mode columns; trailers have no tow_drive columns, so they use the
+ *  `*_driver` arrangement slot (which `isCustomerHandled` also reads). */
+export type CustomerHandledStamp = { col: string; value: string };
+export function customerHandledArrangement(table: string, status: string | null | undefined): CustomerHandledStamp | null {
+  const s = (status ?? "").trim().toLowerCase();
+  if (table === "truck") {
+    if (s === "customer drop off") return { col: "pickup_tow_drive", value: "Customer Drop Off" };
+    if (s === "awaiting customer pickup") return { col: "delivery_tow_drive", value: "Customer Pickup" };
+  } else if (table === "trailer") {
+    if (s === "customer drop off") return { col: "pickup_driver", value: "Customer Drop Off" };
+    if (s === "awaiting customer pickup") return { col: "delivery_driver", value: "Customer Pickup" };
+  }
+  return null;
+}
+
 export async function updateUnit(
   spec: IntakeSpec,
   id: string,
@@ -398,6 +420,15 @@ export async function updateUnit(
 
   const { derived } = spec.engine(before, edits, { isNew: false });
   const cols: Record<string, unknown> = { ...edits, ...derived };
+
+  // Durable customer-handled marker: if this edit CHANGES the status to a customer-handled value, co-stamp
+  // the matching leg arrangement (forward-overwrite-guarded) so the unit stays off dispatch's board even if
+  // the status push later dead-letters. Only when the status is actually changing to that value, and never
+  // overriding an arrangement the same edit set explicitly.
+  const arrange = customerHandledArrangement(spec.table, cols.status as string | null | undefined);
+  if (arrange && !(arrange.col in edits) && String(before.status ?? "") !== String(cols.status ?? "")) {
+    cols[arrange.col] = arrange.value;
+  }
 
   const effectiveState = { ...before, ...cols };
   // Pass the before-image so a validator can scope a field rule to a field the edit actually CHANGED —
