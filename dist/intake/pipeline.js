@@ -301,6 +301,21 @@ export async function createUnits(spec, customer, contact, units, actor, db, opt
     const results = assemble();
     return { customerRef, contactRef, units: results, ok: results.every((r) => r.result.ok) };
 }
+export function customerHandledArrangement(table, status) {
+    const s = (status ?? "").trim().toLowerCase();
+    if (table === "truck") {
+        if (s === "customer drop off")
+            return { col: "pickup_tow_drive", value: "Customer Drop Off" };
+        return null; // no valid delivery_tow_drive customer value; the status is the marker
+    }
+    if (table === "trailer") {
+        if (s === "customer drop off")
+            return { col: "pickup_driver", value: "CUSTOMER DROP OFF" };
+        if (s === "awaiting customer pickup")
+            return { col: "delivery_driver", value: "CUSTOMER PICKUP" };
+    }
+    return null;
+}
 /**
  * Edit an existing unit. Reads the before-image, runs the engine + validation over the
  * effective state, and writes the row + audit event atomically with an optimistic-concurrency
@@ -325,6 +340,14 @@ export async function updateUnit(spec, id, formData, actor, db) {
     delete before.__guard;
     const { derived } = spec.engine(before, edits, { isNew: false });
     const cols = { ...edits, ...derived };
+    // Durable customer-handled marker: if this edit CHANGES the status to a customer-handled value, co-stamp
+    // the matching leg arrangement (forward-overwrite-guarded) so the unit stays off dispatch's board even if
+    // the status push later dead-letters. Only when the status is actually changing to that value, and never
+    // overriding an arrangement the same edit set explicitly.
+    const arrange = customerHandledArrangement(spec.table, cols.status);
+    if (arrange && !(arrange.col in edits) && String(before.status ?? "") !== String(cols.status ?? "")) {
+        cols[arrange.col] = arrange.value;
+    }
     const effectiveState = { ...before, ...cols };
     // Pass the before-image so a validator can scope a field rule to a field the edit actually CHANGED —
     // validate runs over the MERGED state, so an unchanged legacy value (e.g. an out-of-domain estimator_name)

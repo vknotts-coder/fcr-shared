@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { createUnit, updateUnit, findDuplicates } from "./pipeline.js";
+import { createUnit, updateUnit, findDuplicates, customerHandledArrangement } from "./pipeline.js";
 import { coerceField, parseEdits } from "./coerce.js";
 import {
   applyTrailerStatusEngine,
@@ -573,6 +573,71 @@ describe("updateUnit — dispatch_dirty_cols (field-scoped reverse-sync)", () =>
     expect(arrayParam).toContain("status_notes");
   });
 
+  it("trailer: setting status to 'Customer Drop Off' co-stamps the pickup arrangement (durable board marker)", async () => {
+    const ID = "55555555-5555-5555-5555-555555555555";
+    const { db, calls } = fakeDb((text) => {
+      if (text.includes("__guard")) {
+        return { rows: [{ id: ID, __guard: "2026-09-16T00:00:00.000Z", status: "Awaiting Pickup", sf_name: "T-9" }] };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    const res = await updateUnit(trailerSpec, ID, form({ status: "Customer Drop Off" }), { username: "vknotts", name: "Van" }, db);
+    expect(res.ok).toBe(true);
+    const upd = calls.find((c) => c.text.includes("UPDATE fcr_core.trailer"));
+    expect(upd).toBeTruthy();
+    expect(upd!.text).toContain("pickup_driver ="); // the durable arrangement is co-written
+    expect(upd!.params).toContain("CUSTOMER DROP OFF"); // the UPPERCASE domain-exact arrangement value
+    const arrayParam = upd!.params.find((p) => Array.isArray(p)) as string[] | undefined;
+    expect(arrayParam).toContain("pickup_driver"); // and dirty-stamped so it pushes + is forward-guarded
+    expect(arrayParam).toContain("status");
+  });
+
+  it("trailer: setting status to 'Awaiting Customer Pickup' co-stamps delivery_driver=CUSTOMER PICKUP (satisfies the validator)", async () => {
+    const ID = "66666666-6666-6666-6666-666666666666";
+    const { db, calls } = fakeDb((text) => {
+      if (text.includes("__guard")) {
+        return { rows: [{ id: ID, __guard: "2026-09-16T00:00:00.000Z", status: "Awaiting Delivery", sf_name: "T-6" }] };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    const res = await updateUnit(trailerSpec, ID, form({ status: "Awaiting Customer Pickup" }), { username: "vknotts", name: "Van" }, db);
+    expect(res.ok).toBe(true); // co-stamp sets delivery_driver before validate, so the delivery-driver rule passes
+    const upd = calls.find((c) => c.text.includes("UPDATE fcr_core.trailer"));
+    expect(upd!.text).toContain("delivery_driver =");
+    expect(upd!.params).toContain("CUSTOMER PICKUP");
+  });
+
+  it("truck: setting status to 'Customer Drop Off' co-stamps pickup_tow_drive (truck delivery has no customer co-stamp)", async () => {
+    const ID = "88888888-8888-8888-8888-888888888888";
+    const { db, calls } = fakeDb((text) => {
+      if (text.startsWith("SELECT 1")) return { rows: [{ "?column?": 1 }] };
+      if (text.includes("__guard")) {
+        return { rows: [{ id: ID, __guard: "2026-09-16T00:00:00.000Z", status: "Awaiting Pickup Info", sf_name: "TRK-9", fcr_collision_customer: "a1Bxx" }] };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    const res = await updateUnit(truckSpec, ID, form({ status: "Customer Drop Off" }), { username: "vknotts", name: "Van" }, db);
+    expect(res.ok).toBe(true);
+    const upd = calls.find((c) => c.text.includes("UPDATE fcr_core.truck"));
+    expect(upd!.text).toContain("pickup_tow_drive =");
+    expect(upd!.params).toContain("Customer Drop Off");
+  });
+
+  it("does NOT co-stamp the arrangement when the edit explicitly sets it, nor when status is unchanged", async () => {
+    const ID = "77777777-7777-7777-7777-777777777777";
+    // status already Customer Drop Off, editing an unrelated field → status unchanged → no re-stamp
+    const { db, calls } = fakeDb((text) => {
+      if (text.includes("__guard")) {
+        return { rows: [{ id: ID, __guard: "2026-09-16T00:00:00.000Z", status: "Customer Drop Off", sf_name: "T-8", status_notes: "old", pickup_driver: "Customer Drop Off" }] };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    const res = await updateUnit(trailerSpec, ID, form({ status_notes: "new" }), { username: "vknotts", name: "Van" }, db);
+    expect(res.ok).toBe(true);
+    const upd = calls.find((c) => c.text.includes("UPDATE fcr_core.trailer"));
+    expect(upd!.text).not.toContain("pickup_driver ="); // not re-stamped on an unrelated edit
+  });
+
   it("a no-op edit writes nothing (no UPDATE, no dirty-col stamp)", async () => {
     const ID = "22222222-2222-2222-2222-222222222222";
     const { db, calls } = fakeDb(() => ({
@@ -713,5 +778,26 @@ describe("coerceField — non-numeric numeric input → null, not 0 (#60 S2 mone
     expect(num("15000")).toBe(15000);
     expect(num("$15,250.50")).toBe(15250.5);
     expect(num("-3")).toBe(-3);
+  });
+});
+
+describe("customerHandledArrangement — status → durable leg arrangement", () => {
+  it("maps customer-handled statuses to the DOMAIN-EXACT column + value per unit type", () => {
+    // trailer: UPPERCASE arrangement constants (match the <select> options + the delivery validator)
+    expect(customerHandledArrangement("trailer", "Customer Drop Off")).toEqual({ col: "pickup_driver", value: "CUSTOMER DROP OFF" });
+    expect(customerHandledArrangement("trailer", "Awaiting Customer Pickup")).toEqual({ col: "delivery_driver", value: "CUSTOMER PICKUP" });
+    // truck pickup: the "Customer Drop Off" PICKUP_MODES value; truck delivery has no customer option → null
+    expect(customerHandledArrangement("truck", "Customer Drop Off")).toEqual({ col: "pickup_tow_drive", value: "Customer Drop Off" });
+    expect(customerHandledArrangement("truck", "Awaiting Customer Pickup")).toBeNull();
+  });
+  it("is case/space tolerant on the status text", () => {
+    expect(customerHandledArrangement("trailer", "  customer drop off ")).toEqual({ col: "pickup_driver", value: "CUSTOMER DROP OFF" });
+  });
+  it("returns null for non-customer-handled statuses, null status, and non-unit tables", () => {
+    expect(customerHandledArrangement("trailer", "Awaiting Pickup")).toBeNull();
+    expect(customerHandledArrangement("truck", "Delivered")).toBeNull();
+    expect(customerHandledArrangement("trailer", null)).toBeNull();
+    expect(customerHandledArrangement("trailer", undefined)).toBeNull();
+    expect(customerHandledArrangement("donor", "Customer Drop Off")).toBeNull();
   });
 });

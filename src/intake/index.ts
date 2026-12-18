@@ -6,7 +6,7 @@
 export * from "./types.js";
 export * from "./sections.js";
 export { isBlank, US_STATES, VIN_MAX_LENGTH, coerceField, parseEdits } from "./coerce.js";
-export { createUnit, updateUnit, findDuplicates, createUnits } from "./pipeline.js";
+export { createUnit, updateUnit, findDuplicates, createUnits, customerHandledArrangement, type CustomerHandledStamp } from "./pipeline.js";
 export { resolveCustomerRef, resolveContactRef } from "./customer.js";
 
 export { trailerSpec, applyTrailerStatusEngine, validateTrailer, TRAILER_FORM_FIELDS } from "./specs/trailer.js";
