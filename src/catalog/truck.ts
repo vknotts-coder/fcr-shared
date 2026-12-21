@@ -74,6 +74,13 @@ export const truckFields: RegistryField[] = [
   dateF("awaiting_parts_date", "Awaiting parts", "status"),
   str("parts_information", "Parts info", "status"),
   dateF("parts_eta_date", "Parts ETA", "status"),
+  // Parts received — a truck-level, PARTS-APP-managed date for when this truck's ordered parts (a stock part on
+  // order OR a backordered part) came in; the received counterpart to parts_eta_date ("Parts expected"). Lets
+  // fcr-parts express one truck-level Waiting-on-Parts signal (parts_eta_date set AND parts_received_date NULL)
+  // without the received date living only on child truck_backorder_part rows. PARTS-LOCAL, NEVER SF-synced
+  // (absent from fcr-dispatch sync-targets.json, so the SF forward sync never writes it; added in migration
+  // 202612211430_truck_parts_received_date.sql). A plain date field like parts_eta_date — filterable + showable.
+  dateF("parts_received_date", "Parts received", "status"),
   // Open back-order parts — a correlated count of this truck's `truck_backorder_part` rows not yet fully
   // received (`all_parts_received_date IS NULL`) and not soft-deleted. This is the back-order-parts signal the
   // truck catalog otherwise lacks (the SF `parts_information`/`awaiting_parts_date` fields above are truck-level
