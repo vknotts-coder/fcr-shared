@@ -1,6 +1,6 @@
 {
   "name": "@fcr/core",
-  "version": "0.73.0",
+  "version": "0.74.0",
   "description": "Shared FCR platform code — RBAC engine + office credential/auth path + frozen contracts + session config + event-log write chokepoint + global-search kernel + reportable-object/list-view catalog + unit-file + unit-photo upload subsystem. Consumed by the fcr-* apps as a public immutable-SHA tag tarball. See fcr-dispatch#59.",
   "license": "UNLICENSED",
   "type": "module",
@@ -65,6 +65,14 @@
     "./catalog/backorder_part": {
       "types": "./dist/catalog/backorder_part.d.ts",
       "default": "./dist/catalog/backorder_part.js"
+    },
+    "./catalog/customer": {
+      "types": "./dist/catalog/customer.d.ts",
+      "default": "./dist/catalog/customer.js"
+    },
+    "./catalog/contact": {
+      "types": "./dist/catalog/contact.d.ts",
+      "default": "./dist/catalog/contact.js"
     },
     "./catalog/listviews": {
       "types": "./dist/catalog/listviews.d.ts",
