@@ -69,6 +69,27 @@ const TRAILER_POST_REPAIR = [
 // exactly TWO fixed filters, so they start at 1-based filter index 3 — keep that invariant if you add a fixed
 // filter to either view. (Avoids re-evaluating statusNoneOf twice per view for .filters and .logic.)
 const TRAILER_POST_REPAIR_EXCL = statusNoneOf(TRAILER_POST_REPAIR, 3);
+// ── WIP (work in progress) ─────────────────────────────────────────────────────────────────────────
+// WIP = open work NOT yet invoiced. A unit is WIP when it has no invoice date AND its status is neither a
+// dead-end (total loss family / do-not-repair / on hold) NOR a pre-arrival pickup stage (not yet in the shop).
+// A DELIVERED-but-not-invoiced unit STAYS — the repair is done but billing is still pending, so it's still
+// work in flight from the shop's standpoint. The old definition gated on `repair_start_date IS NOT NULL` and
+// only excluded "Total Loss", which wrongly swept in every delivered/completed-but-uninvoiced unit and dropped
+// pre-repair rows that belong (Awaiting Approval / Estimating). Van 2026-12-21 (fcr-sales): confirmed the exact
+// exclusion set below against the live Status__c distribution. A null status is excluded (neq vs NULL = false).
+const TRUCK_WIP_EXCLUDE = [
+    "Total Loss", "Sold - Total Loss", "Awaiting TL Confirmation", "Donor", // total-loss family (no invoice coming)
+    "Hold", "LEGAL HOLD", // on hold
+    "No Repair", // no work will be done
+    "Awaiting Pickup Info", "Awaiting Pickup", "Customer Drop Off", "Pickup (Dispatch)", "Dispatch (Pickup)", // pre-arrival
+];
+const TRAILER_WIP_EXCLUDE = [
+    "Total Loss", "Do Not Repair", "Hold", // dead-end (trailer picklist)
+    "Awaiting Pickup Info", "Awaiting Pickup", "Customer Drop Off", "Pickup (Dispatch)", "Dispatch (Pickup)", // pre-arrival
+];
+// Excludes start at 1-based filter index 2 (after the single fixed `invoice_date IS NULL` leaf). Built once.
+const TRUCK_WIP_EXCL = statusNoneOf(TRUCK_WIP_EXCLUDE, 2);
+const TRAILER_WIP_EXCL = statusNoneOf(TRAILER_WIP_EXCLUDE, 2);
 // ── The catalog ───────────────────────────────────────────────────────────────────────────────────
 const TRUCK_VIEWS = [
     {
@@ -124,11 +145,11 @@ const TRUCK_VIEWS = [
         object: "truck",
         label: "WIP",
         group: "overview",
-        description: "Trucks in repair (started, not yet invoiced, not a total loss).",
+        description: "Open trucks not yet invoiced — excludes total loss, on-hold, no-repair and pre-arrival (pickup) units. Delivered-but-not-invoiced stays.",
         columns: TRUCK_WIP_COLS,
-        defaultSort: sort("repair_start_date", "asc"),
-        filters: [notNull("repair_start_date"), isNull("invoice_date"), neq("status", "Total Loss"), isNull("status")],
-        filterLogic: "1 AND 2 AND (3 OR 4)",
+        defaultSort: sort("status", "asc"),
+        filters: [isNull("invoice_date"), ...TRUCK_WIP_EXCL.filters],
+        filterLogic: `1 AND ${TRUCK_WIP_EXCL.logic}`,
     },
     {
         slug: "to_invoice",
@@ -232,11 +253,11 @@ const TRAILER_VIEWS = [
         object: "trailer",
         label: "WIP",
         group: "overview",
-        description: "Trailers in repair (started, not yet invoiced, not a total loss).",
+        description: "Open trailers not yet invoiced — excludes total loss, on-hold, do-not-repair and pre-arrival (pickup) units. Delivered-but-not-invoiced stays.",
         columns: ["sf_name", "full_vin", "notify_date", "status", "labor_amount", "completetion_percentage", "team", "repair_start_date", "repair_completion_date", "invoice_date"],
-        defaultSort: sort("repair_start_date", "asc"),
-        filters: [notNull("repair_start_date"), isNull("invoice_date"), neq("status", "Total Loss"), isNull("status")],
-        filterLogic: "1 AND 2 AND (3 OR 4)",
+        defaultSort: sort("status", "asc"),
+        filters: [isNull("invoice_date"), ...TRAILER_WIP_EXCL.filters],
+        filterLogic: `1 AND ${TRAILER_WIP_EXCL.logic}`,
     },
     {
         slug: "to_invoice",
