@@ -18,7 +18,12 @@ import type { ReportDefinition, ReportFilter, ReportSort } from "../reports/defi
 // Status dropdown options = the canonical pipeline-order arrays (single source of truth, also the sort rank).
 import { TRAILER_STATUS_ORDER as TRAILER_STATUSES, TRUCK_STATUS_ORDER as TRUCK_STATUSES, DONOR_STATUS_LABEL_ORDER } from "./status-order.js";
 
-export type ListViewObject = "truck" | "trailer" | "donor" | "backorder_part";
+// customer + contact are list-view objects over the SHARED fcr_core.customer / unit_contact tables (epic
+// #645). They have no entries in LIST_VIEWS (apps build their customer/contact list definitions directly via
+// their per-app view helpers — Cash/Inactive/alpha are app policy), so listViewsForObject("customer") is []
+// by design; adding them to the union lets buildViewerListDef + the shared columns-action accept them without
+// the `as unknown as ListView` cast each app used before.
+export type ListViewObject = "truck" | "trailer" | "donor" | "backorder_part" | "customer" | "contact";
 export type ListViewGroup = "overview" | "location";
 
 /** A user-selectable status dropdown on a view: `options` are the individual statuses (the full SF

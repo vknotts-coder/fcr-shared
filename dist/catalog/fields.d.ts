@@ -16,6 +16,7 @@ export declare const money: (key: string, label: string, section: string, sensit
 export declare const bool: (key: string, label: string, section: string, path?: string) => RegistryField;
 export declare const tzToday = "timezone('America/Chicago', now())::date";
 export declare const sfDuration: (endCol: string, startCol: string) => string;
+export declare const initialExpr: (col: string) => string;
 export declare const computed: (type: FieldType, key: string, label: string, section: string, expr: string, opts?: {
     filterable?: boolean;
     groupable?: boolean;
