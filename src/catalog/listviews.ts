@@ -115,15 +115,19 @@ const TRAILER_POST_REPAIR_EXCL = statusNoneOf(TRAILER_POST_REPAIR, 3);
 // only excluded "Total Loss", which wrongly swept in every delivered/completed-but-uninvoiced unit and dropped
 // pre-repair rows that belong (Awaiting Approval / Estimating). Van 2026-12-21 (fcr-sales): confirmed the exact
 // exclusion set below against the live Status__c distribution. A null status is excluded (neq vs NULL = false).
+// Pre-arrival (not yet in the shop), common to both objects; each adds its OWN dispatch-pickup label — the truck
+// picklist uses "Pickup (Dispatch)", the trailer picklist uses "Dispatch (Pickup)" (verified in status-order.ts).
+const PRE_ARRIVAL_EXCLUDE = ["Awaiting Pickup Info", "Awaiting Pickup", "Customer Drop Off"];
 export const TRUCK_WIP_EXCLUDE = [
   "Total Loss", "Sold - Total Loss", "Awaiting TL Confirmation", "Donor", // total-loss family (no invoice coming)
   "Hold", "LEGAL HOLD",                                                   // on hold
   "No Repair",                                                            // no work will be done
-  "Awaiting Pickup Info", "Awaiting Pickup", "Customer Drop Off", "Pickup (Dispatch)", "Dispatch (Pickup)", // pre-arrival
+  ...PRE_ARRIVAL_EXCLUDE, "Pickup (Dispatch)",                            // pre-arrival (truck's dispatch-pickup label)
 ];
 export const TRAILER_WIP_EXCLUDE = [
-  "Total Loss", "Do Not Repair", "Hold",                                  // dead-end (trailer picklist)
-  "Awaiting Pickup Info", "Awaiting Pickup", "Customer Drop Off", "Pickup (Dispatch)", "Dispatch (Pickup)", // pre-arrival
+  "Total Loss", "Do Not Repair",                                          // dead-end (trailer picklist)
+  "Hold", "LEGAL HOLD",                                                   // on hold
+  ...PRE_ARRIVAL_EXCLUDE, "Dispatch (Pickup)",                            // pre-arrival (trailer's dispatch-pickup label)
 ];
 // Excludes start at 1-based filter index 2 (after the single fixed `invoice_date IS NULL` leaf). Built once.
 const TRUCK_WIP_EXCL = statusNoneOf(TRUCK_WIP_EXCLUDE, 2);
