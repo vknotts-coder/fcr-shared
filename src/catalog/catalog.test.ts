@@ -260,7 +260,15 @@ describe("list views", () => {
   it("WIP builds its static composite filter; status view builds active-mode filters", () => {
     const wip = getListView("trailer", "wip")!;
     const wdef = listViewDefinition(wip, wip.defaultSort);
-    expect(wdef.filterLogic).toBe("1 AND 2 AND (3 OR 4)");
+    // WIP = not-invoiced AND status ∉ {dead-end + pre-arrival}. The sole fixed leaf is invoice_date IS NULL
+    // (filter 1); the rest are AND'd neq("status", …) excludes — no OR, and no repair_start_date gate.
+    expect(wdef.filters[0]).toEqual({ field: "invoice_date", op: "isNull" });
+    expect(wdef.filters.every((f) => f.field === "invoice_date" || f.field === "status")).toBe(true);
+    expect(wdef.filters.some((f) => f.field === "status" && f.op === "neq" && f.value === "Total Loss")).toBe(true);
+    expect(wdef.filters.some((f) => f.field === "status" && f.op === "neq" && f.value === "Hold")).toBe(true);
+    expect(wdef.filters.some((f) => f.field === "repair_start_date")).toBe(false);
+    expect(wdef.filterLogic).not.toContain("OR");
+    expect(wdef.filterLogic).toBe("1 AND (2 AND 3 AND 4 AND 5 AND 6 AND 7 AND 8 AND 9)");
     const all = getListView("truck", "all")!;
     const adef = listViewDefinition(all, all.defaultSort, null);
     // default "All active": neq per terminal + isNull(status), OR-grouped
