@@ -20,6 +20,8 @@ export type ListView = {
     filters?: ReportFilter[];
     filterLogic?: string | null;
 };
+export declare const TRUCK_WIP_EXCLUDE: string[];
+export declare const TRAILER_WIP_EXCLUDE: string[];
 export declare const LIST_VIEWS: ListView[];
 export declare function getListView(object: string, slug: string): ListView | undefined;
 export declare function listViewsForObject(object: ListViewObject): ListView[];

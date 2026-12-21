@@ -77,13 +77,13 @@ const TRAILER_POST_REPAIR_EXCL = statusNoneOf(TRAILER_POST_REPAIR, 3);
 // only excluded "Total Loss", which wrongly swept in every delivered/completed-but-uninvoiced unit and dropped
 // pre-repair rows that belong (Awaiting Approval / Estimating). Van 2026-12-21 (fcr-sales): confirmed the exact
 // exclusion set below against the live Status__c distribution. A null status is excluded (neq vs NULL = false).
-const TRUCK_WIP_EXCLUDE = [
+export const TRUCK_WIP_EXCLUDE = [
     "Total Loss", "Sold - Total Loss", "Awaiting TL Confirmation", "Donor", // total-loss family (no invoice coming)
     "Hold", "LEGAL HOLD", // on hold
     "No Repair", // no work will be done
     "Awaiting Pickup Info", "Awaiting Pickup", "Customer Drop Off", "Pickup (Dispatch)", "Dispatch (Pickup)", // pre-arrival
 ];
-const TRAILER_WIP_EXCLUDE = [
+export const TRAILER_WIP_EXCLUDE = [
     "Total Loss", "Do Not Repair", "Hold", // dead-end (trailer picklist)
     "Awaiting Pickup Info", "Awaiting Pickup", "Customer Drop Off", "Pickup (Dispatch)", "Dispatch (Pickup)", // pre-arrival
 ];
