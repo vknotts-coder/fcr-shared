@@ -8,7 +8,7 @@
 // our local uuid pre-sync — match either). The Active/Inactive split is a VIEW filter on the computed
 // `is_inactive` field (app policy in contact-views.ts), NOT the baseWhere — so the "Inactive" view can still
 // see inactive rows, while the default view excludes them (matching every picker's hard `status` filter).
-import { str, computed } from "./fields.js";
+import { str, computed, initialExpr } from "./fields.js";
 // The contact's parent customer (account) name, resolved one hop from the account ref. A bare scalar SELECT;
 // the runner wraps it in parens. Reused by BOTH the Customer column and the customer-name A-Z bucket so the
 // column and its alpha rail can never diverge.
@@ -39,13 +39,21 @@ export const contactFields = [
     }),
     // Units on file for this contact — trucks + trailers whose contact ref matches (by sf_id or local uuid), the
     // inverse of the truck/trailer contact-name lookup. Bare scalar expr; the runner parenthesizes once.
-    computed("number", "unit_count", "Units", "identity", "(SELECT count(*) FROM fcr_core.truck t WHERE (t.fcr_collision_contacts = contact.sf_id OR t.fcr_collision_contacts = contact.id::text) AND t.deleted_at IS NULL) " +
-        "+ (SELECT count(*) FROM fcr_core.trailer t WHERE (t.fcr_collision_contact = contact.sf_id OR t.fcr_collision_contact = contact.id::text) AND t.deleted_at IS NULL)", { filterable: true, groupable: false, summable: false }),
-    // A-Z/# bucket on the CONTACT's own name (the contact-name alpha rail). Filter-only.
-    computed("string", "initial", "Initial", "identity", "upper(coalesce(substring(contact.sf_name from '^[A-Za-z]'), '#'))", { filterable: true, groupable: true, summable: false }),
+    computed("number", "unit_count", "Units", "identity", "(SELECT count(*) FROM fcr_core.truck t WHERE (t.fcr_collision_contacts = contact.sf_id OR t.fcr_collision_contacts = contact.id::text) AND t.deleted_at IS NULL AND t.is_test = false) " +
+        "+ (SELECT count(*) FROM fcr_core.trailer t WHERE (t.fcr_collision_contact = contact.sf_id OR t.fcr_collision_contact = contact.id::text) AND t.deleted_at IS NULL AND t.is_test = false)", { filterable: true, groupable: false, summable: false }),
+    // A-Z/# bucket on the CONTACT's own name (the contact-name alpha rail). Filter-only. Shared initialExpr.
+    computed("string", "initial", "Initial", "identity", initialExpr("contact.sf_name"), {
+        filterable: true,
+        groupable: true,
+        summable: false,
+    }),
     // A-Z/# bucket on the PARENT CUSTOMER's name (the customer-name alpha rail — "both axes"). Filter-only.
-    // Single evaluation of the one-hop customer-name subquery; coalesce the leading letter or NULL to "#".
-    computed("string", "customer_initial", "Customer initial", "identity", `upper(coalesce(substring((${CONTACT_CUSTOMER_NAME_SUBQ}) from '^[A-Za-z]'), '#'))`, { filterable: true, groupable: true, summable: false }),
+    // initialExpr wraps the one-hop customer-name subquery (evaluated once by substring).
+    computed("string", "customer_initial", "Customer initial", "identity", initialExpr(`(${CONTACT_CUSTOMER_NAME_SUBQ})`), {
+        filterable: true,
+        groupable: true,
+        summable: false,
+    }),
 ];
 /** Build the contact RegistryObject, injecting the app's gate + routing. */
 export function contactObject(opts) {

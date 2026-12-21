@@ -47,6 +47,13 @@ export const tzToday = "timezone('America/Chicago', now())::date";
 // leave it NOT summable (the catalog default for computed fields).
 export const sfDuration = (endCol: string, startCol: string): string => `COALESCE(${endCol}, ${tzToday}) - ${startCol}`;
 
+// The Salesforce-style A-Z/# alpha bucket for a name column: its uppercase leading letter, or "#" for a
+// digit/symbol/blank/NULL lead. ONE canonical trusted-SQL form so the customer rail, the contact rail, and
+// the contact's customer rail can't drift (they were authored in two different idioms before). `col` is a
+// TRUSTED, qualified column ref OR a parenthesized scalar subquery (evaluated once by substring). substring
+// with the POSIX pattern returns the leading letter or NULL → coalesce to "#".
+export const initialExpr = (col: string): string => `upper(coalesce(substring(${col} from '^[A-Za-z]'), '#'))`;
+
 // A COMPUTED field — maps to a registry-authored SQL `expr` instead of a column (see RegistryField.expr;
 // requires @fcr/core reports ≥ v0.7.0). `expr` is TRUSTED registry SQL, never user input; qualify columns
 // with the object's table alias (its key) or a join alias. Derived metrics default to NOT groupable /

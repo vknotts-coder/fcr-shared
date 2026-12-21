@@ -11,7 +11,7 @@
 
 import type { Principal } from "../contracts/index.js";
 import type { RegistryField, RegistryObject } from "../reports/registry-core.js";
-import { str, computed } from "./fields.js";
+import { str, computed, initialExpr } from "./fields.js";
 
 // The contact's parent customer (account) name, resolved one hop from the account ref. A bare scalar SELECT;
 // the runner wraps it in parens. Reused by BOTH the Customer column and the customer-name A-Z bucket so the
@@ -50,29 +50,23 @@ export const contactFields: RegistryField[] = [
     "unit_count",
     "Units",
     "identity",
-    "(SELECT count(*) FROM fcr_core.truck t WHERE (t.fcr_collision_contacts = contact.sf_id OR t.fcr_collision_contacts = contact.id::text) AND t.deleted_at IS NULL) " +
-      "+ (SELECT count(*) FROM fcr_core.trailer t WHERE (t.fcr_collision_contact = contact.sf_id OR t.fcr_collision_contact = contact.id::text) AND t.deleted_at IS NULL)",
+    "(SELECT count(*) FROM fcr_core.truck t WHERE (t.fcr_collision_contacts = contact.sf_id OR t.fcr_collision_contacts = contact.id::text) AND t.deleted_at IS NULL AND t.is_test = false) " +
+      "+ (SELECT count(*) FROM fcr_core.trailer t WHERE (t.fcr_collision_contact = contact.sf_id OR t.fcr_collision_contact = contact.id::text) AND t.deleted_at IS NULL AND t.is_test = false)",
     { filterable: true, groupable: false, summable: false },
   ),
-  // A-Z/# bucket on the CONTACT's own name (the contact-name alpha rail). Filter-only.
-  computed(
-    "string",
-    "initial",
-    "Initial",
-    "identity",
-    "upper(coalesce(substring(contact.sf_name from '^[A-Za-z]'), '#'))",
-    { filterable: true, groupable: true, summable: false },
-  ),
+  // A-Z/# bucket on the CONTACT's own name (the contact-name alpha rail). Filter-only. Shared initialExpr.
+  computed("string", "initial", "Initial", "identity", initialExpr("contact.sf_name"), {
+    filterable: true,
+    groupable: true,
+    summable: false,
+  }),
   // A-Z/# bucket on the PARENT CUSTOMER's name (the customer-name alpha rail — "both axes"). Filter-only.
-  // Single evaluation of the one-hop customer-name subquery; coalesce the leading letter or NULL to "#".
-  computed(
-    "string",
-    "customer_initial",
-    "Customer initial",
-    "identity",
-    `upper(coalesce(substring((${CONTACT_CUSTOMER_NAME_SUBQ}) from '^[A-Za-z]'), '#'))`,
-    { filterable: true, groupable: true, summable: false },
-  ),
+  // initialExpr wraps the one-hop customer-name subquery (evaluated once by substring).
+  computed("string", "customer_initial", "Customer initial", "identity", initialExpr(`(${CONTACT_CUSTOMER_NAME_SUBQ})`), {
+    filterable: true,
+    groupable: true,
+    summable: false,
+  }),
 ];
 
 export type ContactObjectOptions = {

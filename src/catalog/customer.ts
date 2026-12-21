@@ -13,7 +13,7 @@
 
 import type { Principal } from "../contracts/index.js";
 import type { RegistryField, RegistryObject } from "../reports/registry-core.js";
-import { str, numF, bool, dateTzF, computed } from "./fields.js";
+import { str, numF, bool, dateTzF, computed, initialExpr } from "./fields.js";
 
 /** The customer object's field table (schema-coupled; identical across apps). */
 export const customerFields: RegistryField[] = [
@@ -39,21 +39,18 @@ export const customerFields: RegistryField[] = [
     "unit_count",
     "Units",
     "identity",
-    "(SELECT count(*) FROM fcr_core.truck t WHERE t.fcr_collision_customer = customer.sf_id AND t.deleted_at IS NULL) " +
-      "+ (SELECT count(*) FROM fcr_core.trailer t WHERE t.fcr_collision_account = customer.sf_id AND t.deleted_at IS NULL)",
+    "(SELECT count(*) FROM fcr_core.truck t WHERE t.fcr_collision_customer = customer.sf_id AND t.deleted_at IS NULL AND t.is_test = false) " +
+      "+ (SELECT count(*) FROM fcr_core.trailer t WHERE t.fcr_collision_account = customer.sf_id AND t.deleted_at IS NULL AND t.is_test = false)",
     { filterable: true, groupable: false, summable: false },
   ),
   // Name initial — the Salesforce-style alpha/numeric bucket the A-Z/# filter filters on with `eq`. A leading
-  // letter → its uppercase; anything else (digit, symbol) → the single "#" bucket. Filter-only (not a default
-  // column), so it never shows as a column.
-  computed(
-    "string",
-    "initial",
-    "Initial",
-    "identity",
-    "CASE WHEN customer.sf_name ~ '^[A-Za-z]' THEN upper(left(customer.sf_name, 1)) ELSE '#' END",
-    { filterable: true, groupable: true, summable: false },
-  ),
+  // letter → its uppercase; anything else (digit, symbol, blank) → the single "#" bucket. Filter-only (not a
+  // default column). Uses the shared initialExpr so the customer/contact rails can't drift.
+  computed("string", "initial", "Initial", "identity", initialExpr("customer.sf_name"), {
+    filterable: true,
+    groupable: true,
+    summable: false,
+  }),
 ];
 
 export type CustomerObjectOptions = {
