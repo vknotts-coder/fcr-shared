@@ -32,6 +32,9 @@ describe("formatDateTime", () => {
   it("passes a date-only value through to formatDate (no time appended)", () => {
     expect(formatDateTime("2026-12-21")).toBe("12/21/2026");
   });
+  it("routes a UTC-midnight Date (date column) to formatDate — no bogus time / day shift", () => {
+    expect(formatDateTime(new Date("2026-12-22T00:00:00.000Z"))).toBe("12/22/2026");
+  });
   it("returns empty string for blank / unparseable", () => {
     expect(formatDateTime(null)).toBe("");
     expect(formatDateTime("not-a-date")).toBe("");

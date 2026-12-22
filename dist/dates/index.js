@@ -24,6 +24,8 @@ function asDate(v) {
 // A Postgres `date` column hydrates (Neon, on a UTC server) as a Date at exactly 00:00:00.000 UTC — a
 // date-only value with no real time-of-day. Formatting it in the shop zone rolls it back a day; format in
 // UTC instead (what the hand-rolled per-app `getUTC*` helpers did). A Date with a real time is an instant.
+// ⚠ This assumes a UTC runtime (prod = Vercel/UTC). A non-UTC dev box hydrates a `date` column off midnight,
+// so there pass date-only values as "YYYY-MM-DD" strings (the string path is TZ-independent), not Dates.
 function isUtcMidnight(d) {
     return d.getUTCHours() === 0 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0 && d.getUTCMilliseconds() === 0;
 }
@@ -66,5 +68,9 @@ export function formatDateTime(v) {
     if (typeof v === "string" && DATE_ONLY_RE.test(v))
         return formatDate(v);
     const d = asDate(v);
-    return d ? DATETIME_SHOP.format(d) : "";
+    if (!d)
+        return "";
+    // A hydrated `date` column (UTC-midnight Date) is a date-only value — route it to formatDate instead of
+    // stamping a bogus "12:00 AM" + day-shift, consistent with the date-only string path and formatDate.
+    return isUtcMidnight(d) ? formatDate(d) : DATETIME_SHOP.format(d);
 }
