@@ -399,6 +399,94 @@ const BACKORDER_PART_VIEWS = [
     },
 ];
 export const LIST_VIEWS = [...TRUCK_VIEWS, ...TRAILER_VIEWS, ...DONOR_VIEWS, ...BACKORDER_PART_VIEWS];
+export const UNITS_ALL_ACTIVE_SLUG = "units_active";
+export const UNITS_ALL_SLUG = "units_all";
+// "All Active" EXCLUDES = closed-out (Delivered / Total Loss family / Donor / No[Do Not] Repair) ∪ Holds
+// (Hold / LEGAL HOLD / Awaiting TL Confirmation). A sales-specific active set — a SUPERSET of the
+// TRUCK_TERMINAL / TRAILER_TERMINAL that the `all` view uses (which does NOT hide Holds), hence its own
+// view. A test pins this equals the Closed ∪ Holds group members, so the two can never drift.
+const UNITS_ALL_ACTIVE_EXCLUDE = {
+    truck: ["Delivered", "Total Loss", "Sold - Total Loss", "Donor", "No Repair", "Hold", "LEGAL HOLD", "Awaiting TL Confirmation"],
+    trailer: ["Delivered", "Total Loss", "Do Not Repair", "Hold", "LEGAL HOLD"],
+};
+const UNITS_GROUPS = [
+    { slug: "units_pickup", label: "Pickup", members: {
+            truck: ["Awaiting Pickup Info", "Awaiting Pickup", "Customer Drop Off", "Pickup (Dispatch)"],
+            trailer: ["Awaiting Pickup Info", "Awaiting Pickup", "Customer Drop Off", "Dispatch (Pickup)"]
+        } },
+    { slug: "units_estimating", label: "Estimating", members: {
+            truck: ["Estimating", "Awaiting Approval", "Photo Estimate - Awaiting Approval", "Approved"],
+            trailer: ["Received", "Estimating", "Awaiting Approval", "Approved"]
+        } },
+    { slug: "units_parts_repair", label: "Parts & Repair", members: {
+            truck: ["Awaiting Parts", "Awaiting Repair Start", "Repair in Progress"],
+            trailer: ["Awaiting Parts", "Parts Received", "Repair in Progress"]
+        } },
+    { slug: "units_ready_delivery", label: "Ready & Delivery", members: {
+            truck: ["Complete", "Awaiting Delivery", "Awaiting Customer Pickup", "Delivery (Dispatch)"],
+            trailer: ["Repair Complete", "Awaiting Delivery Info", "Awaiting Delivery", "Awaiting Customer Pickup", "Delivery Dispatch"]
+        } },
+    { slug: "units_holds", label: "Holds", members: {
+            truck: ["Hold", "LEGAL HOLD", "Awaiting TL Confirmation"],
+            trailer: ["Hold", "LEGAL HOLD"]
+        } },
+    { slug: "units_closed", label: "Closed", members: {
+            truck: ["Delivered", "Total Loss", "Sold - Total Loss", "Donor", "No Repair"],
+            trailer: ["Delivered", "Total Loss", "Do Not Repair"]
+        } },
+    // Rework — a unit that came back for more work after delivery. Its own chip (Van 2026-12-22), not buried
+    // in the status dropdown. Single-member on both objects today; kept a group so it rides the same chip row.
+    { slug: "units_rework", label: "Rework", members: {
+            truck: ["REWORK"],
+            trailer: ["REWORK"]
+        } },
+];
+// Default COLUMNS + sort per object = the object's current /units base view (truck → the `all` view's
+// TRUCK_COLS/notify_date desc; trailer → the `trailers` view's TRAILER_PIPELINE_COLS/days_in_status desc),
+// so an adopting app renders these like /units does today. Rows do NOT depend on columns/sort — the filters
+// alone decide membership; per-user ColumnControl still overrides columns at runtime.
+const UNITS_HOME_DISPLAY = {
+    truck: { columns: TRUCK_COLS, defaultSort: sort("notify_date", "desc"), options: TRUCK_STATUSES },
+    trailer: { columns: TRAILER_PIPELINE_COLS, defaultSort: sort("days_in_status", "desc"), options: TRAILER_STATUSES },
+};
+function unitsHomeViewsFor(object) {
+    const d = UNITS_HOME_DISPLAY[object];
+    const active = {
+        slug: UNITS_ALL_ACTIVE_SLUG, object, label: "All Active", group: "overview",
+        description: "Every active unit — excludes closed-out and on-hold statuses, but keeps not-yet-statused units. Pick a status to narrow to any single status.",
+        columns: d.columns, defaultSort: d.defaultSort,
+        statusSelect: { options: d.options, activeExcludes: UNITS_ALL_ACTIVE_EXCLUDE[object] },
+    };
+    const groups = UNITS_GROUPS.map((g) => {
+        const one = statusOneOf(g.members[object]);
+        return {
+            slug: g.slug, object, label: g.label, group: "overview",
+            description: `${g.label}: ${g.members[object].join(", ")}.`,
+            columns: d.columns, defaultSort: d.defaultSort,
+            filters: one.filters, filterLogic: one.logic,
+        };
+    });
+    const all = {
+        slug: UNITS_ALL_SLUG, object, label: "All", group: "overview",
+        description: "Every unit, any status (including delivered / total loss / on hold / not-yet-statused).",
+        columns: d.columns, defaultSort: d.defaultSort,
+        // no statusSelect, no filters ⇒ listViewDefinition yields no status filter at all.
+    };
+    // Chip display order: All Active · the seven groups · All.
+    return [active, ...groups, all];
+}
+/** The Units-home canned views, truck then trailer. A SEPARATE set from LIST_VIEWS (see note above). */
+export const UNITS_HOME_VIEWS = [...unitsHomeViewsFor("truck"), ...unitsHomeViewsFor("trailer")];
+/** The Units-home preset views for a unit object, in chip order (All Active · seven groups · All). fcr-sales
+ *  /units consumes these as its preset chips, and the `units_active` view's `statusSelect` as the
+ *  individual-status dropdown. Pass each to `listViewDefinition` to get a runnable ReportDefinition. */
+export function unitsHomeViews(object) {
+    return UNITS_HOME_VIEWS.filter((v) => v.object === object);
+}
+/** Resolve a Units-home view by object + slug (a `units_*` slug). Undefined when unknown. */
+export function unitsHomeView(object, slug) {
+    return UNITS_HOME_VIEWS.find((v) => v.object === object && v.slug === slug);
+}
 // ── Lookups ────────────────────────────────────────────────────────────────────────────────────────
 export function getListView(object, slug) {
     return LIST_VIEWS.find((v) => v.object === object && v.slug === slug);
