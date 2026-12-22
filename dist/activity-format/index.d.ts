@@ -8,4 +8,7 @@ export declare function histValue(v: unknown): string;
 export declare function formatCentral(d: Date | string): string;
 /** Humanize a column name for display: snake_case → spaced. */
 export declare function fieldLabel(field: string): string;
+export declare function groupByCorrelation<Row extends {
+    correlation_id: string;
+}, Entry>(rows: Row[], init: (row: Row) => Entry, addRow: (entry: Entry, row: Row) => void): Entry[];
 //# sourceMappingURL=index.d.ts.map

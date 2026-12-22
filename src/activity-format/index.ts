@@ -51,3 +51,25 @@ export function formatCentral(d: Date | string): string {
 export function fieldLabel(field: string): string {
   return field.replace(/_/g, " ");
 }
+
+// Shared correlation-id grouping for fcr_core.event_log readers. Both the per-unit record history
+// (records history loaders) and the global dashboard activity feed collapse event_log rows into one entry
+// per write (correlation_id): first-row-wins header, accumulate the per-field rows, preserve input order.
+// Parameterized on the entry shape + the per-row projection so each reader keeps its own payload (the record
+// timeline carries before/after changes; the feed carries just the field names).
+export function groupByCorrelation<Row extends { correlation_id: string }, Entry>(
+  rows: Row[],
+  init: (row: Row) => Entry,
+  addRow: (entry: Entry, row: Row) => void,
+): Entry[] {
+  const byCorrelation = new Map<string, Entry>();
+  for (const row of rows) {
+    let entry = byCorrelation.get(row.correlation_id);
+    if (!entry) {
+      entry = init(row);
+      byCorrelation.set(row.correlation_id, entry);
+    }
+    addRow(entry, row);
+  }
+  return [...byCorrelation.values()];
+}
