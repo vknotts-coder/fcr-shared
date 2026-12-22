@@ -28,6 +28,9 @@ const admin: Principal = {
 const OBJECTS: UnitsHomeObject[] = ["truck", "trailer"];
 const PICKLIST: Record<UnitsHomeObject, string[]> = { truck: TRUCK_STATUS_ORDER, trailer: TRAILER_STATUS_ORDER };
 const GROUP_SLUGS = ["units_pickup", "units_estimating", "units_parts_repair", "units_ready_delivery", "units_holds", "units_closed", "units_rework"];
+// Statuses deliberately reachable ONLY via the units_active dropdown (in no group chip). Truck FCR OWNED
+// is the sole one; keep this explicit so adding a status forces a conscious classification (below).
+const UNGROUPED: Record<UnitsHomeObject, string[]> = { truck: ["FCR OWNED"], trailer: [] };
 
 describe("Units-home canned views — shape + ordering", () => {
   it("offers All Active · the six groups · All, in chip order, per object", () => {
@@ -150,6 +153,27 @@ describe("Units-home — invariants between the presets", () => {
         expect(allGroupMembers.has(s)).toBe(false); // in no group chip
         expect(active.statusSelect!.activeExcludes).not.toContain(s); // and shown by default (active)
       }
+    });
+  }
+});
+
+// Completeness drift-guard (Studio review #90 advisory, 2026-12-22): nothing otherwise forces a NEWLY-added
+// Status__c value into a classification, so it would fall into no chip AND — not being in the All-Active
+// excludes — silently leak into the default All Active view (as "Customer Drop Off" nearly did when it was
+// added to the truck picklist 2026-11-24). This fails the moment status-order.ts gains a value not placed in
+// a group or the UNGROUPED allowlist, forcing a conscious decision.
+describe("Units-home — every picklist status is classified (no silent leak into All Active)", () => {
+  for (const object of OBJECTS) {
+    it(`${object}: (all group members) ∪ (ungrouped allowlist) == the full Status__c picklist, exactly`, () => {
+      const grouped = GROUP_SLUGS.flatMap((slug) =>
+        listViewDefinition(unitsHomeView(object, slug)!, unitsHomeView(object, slug)!.defaultSort)
+          .filters.map((f) => (f as { value: string }).value));
+      const classified = new Set([...grouped, ...UNGROUPED[object]]);
+      const picklist = new Set(PICKLIST[object]);
+      // every picklist status is classified (a new one, un-placed, fails here)…
+      expect([...picklist].filter((s) => !classified.has(s))).toEqual([]);
+      // …and nothing classified is off-picklist (a typo'd or removed status fails here).
+      expect([...classified].filter((s) => !picklist.has(s))).toEqual([]);
     });
   }
 });
