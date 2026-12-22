@@ -27,7 +27,7 @@ const admin: Principal = {
 
 const OBJECTS: UnitsHomeObject[] = ["truck", "trailer"];
 const PICKLIST: Record<UnitsHomeObject, string[]> = { truck: TRUCK_STATUS_ORDER, trailer: TRAILER_STATUS_ORDER };
-const GROUP_SLUGS = ["units_pickup", "units_estimating", "units_parts_repair", "units_ready_delivery", "units_holds", "units_closed"];
+const GROUP_SLUGS = ["units_pickup", "units_estimating", "units_parts_repair", "units_ready_delivery", "units_holds", "units_closed", "units_rework"];
 
 describe("Units-home canned views — shape + ordering", () => {
   it("offers All Active · the six groups · All, in chip order, per object", () => {
@@ -131,18 +131,23 @@ describe("Units-home — invariants between the presets", () => {
       expect(new Set(active.statusSelect!.activeExcludes)).toEqual(closedHolds);
     });
 
-    it(`${object}: REWORK (+ truck FCR OWNED) are in NO group and NOT excluded from All Active — dropdown-only`, () => {
-      const ungrouped = object === "truck" ? ["REWORK", "FCR OWNED"] : ["REWORK"];
-      const allGroupMembers = new Set(
-        GROUP_SLUGS.flatMap((slug) =>
-          listViewDefinition(unitsHomeView(object, slug)!, unitsHomeView(object, slug)!.defaultSort)
-            .filters.map((f) => (f as { value: string }).value),
-        ),
-      );
+    it(`${object}: REWORK has its own chip; truck FCR OWNED is the only ungrouped status; both shown by Active`, () => {
+      const membersOfGroup = (slug: string) =>
+        listViewDefinition(unitsHomeView(object, slug)!, unitsHomeView(object, slug)!.defaultSort)
+          .filters.map((f) => (f as { value: string }).value);
+      const allGroupMembers = new Set(GROUP_SLUGS.flatMap(membersOfGroup));
       const active = unitsHomeView(object, UNITS_ALL_ACTIVE_SLUG)!;
+
+      // REWORK is now its OWN chip (units_rework), not dropdown-only, on both objects.
+      expect(membersOfGroup("units_rework")).toEqual(["REWORK"]);
+      expect(allGroupMembers.has("REWORK")).toBe(true);
+      expect(active.statusSelect!.activeExcludes).not.toContain("REWORK"); // still active (shown by default)
+
+      // truck FCR OWNED is the single remaining ungrouped status — reachable only via the dropdown.
+      const ungrouped = object === "truck" ? ["FCR OWNED"] : [];
       for (const s of ungrouped) {
-        expect(PICKLIST[object]).toContain(s); // it IS a real status
-        expect(allGroupMembers.has(s)).toBe(false); // but in no group chip
+        expect(PICKLIST[object]).toContain(s); // a real status
+        expect(allGroupMembers.has(s)).toBe(false); // in no group chip
         expect(active.statusSelect!.activeExcludes).not.toContain(s); // and shown by default (active)
       }
     });

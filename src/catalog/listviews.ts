@@ -447,7 +447,7 @@ const BACKORDER_PART_VIEWS: ListView[] = [
 export const LIST_VIEWS: ListView[] = [...TRUCK_VIEWS, ...TRAILER_VIEWS, ...DONOR_VIEWS, ...BACKORDER_PART_VIEWS];
 
 // ── Sales "Units home" canned views (hoisted from fcr-sales units-home.ts, 2026-12-22; #138/#139/#141) ──
-// The fcr-sales /units surface's filtering — a default "All Active" + six status GROUP chips + an "All"
+// The fcr-sales /units surface's filtering — a default "All Active" + seven status GROUP chips + an "All"
 // (no-filter) view + an individual-status dropdown — lifted into the shared catalog so manager and any
 // future revamped-units app can inherit the SAME filtering on their next repin. Behavior-preserving: these
 // reproduce the exact filters that fcr-sales' in-app `unitsHomeDefinition` builds today.
@@ -482,8 +482,9 @@ const UNITS_ALL_ACTIVE_EXCLUDE: Record<UnitsHomeObject, string[]> = {
 
 // Status GROUP presets — the EXACT Status__c picklist strings per object (validated against
 // TRUCK_STATUS_ORDER / TRAILER_STATUS_ORDER by a test). Each becomes a `statusOneOf(members)` view.
-// ⚠ REWORK / FCR OWNED (truck) + REWORK (trailer) are intentionally in NO group — reachable via the
-//   units_active status dropdown. (Flagged for Van/Amanda confirm on the PR.)
+// REWORK has its OWN chip (`units_rework`, truck + trailer; Van 2026-12-22). The only status still in NO
+// group is truck **FCR OWNED** — reachable via the units_active status dropdown. With Rework added, every
+// trailer status and every truck status except FCR OWNED now belongs to exactly one group chip.
 type UnitsGroupDef = { slug: string; label: string; members: Record<UnitsHomeObject, string[]> };
 const UNITS_GROUPS: UnitsGroupDef[] = [
   { slug: "units_pickup", label: "Pickup", members: {
@@ -504,6 +505,11 @@ const UNITS_GROUPS: UnitsGroupDef[] = [
   { slug: "units_closed", label: "Closed", members: {
     truck: ["Delivered", "Total Loss", "Sold - Total Loss", "Donor", "No Repair"],
     trailer: ["Delivered", "Total Loss", "Do Not Repair"] } },
+  // Rework — a unit that came back for more work after delivery. Its own chip (Van 2026-12-22), not buried
+  // in the status dropdown. Single-member on both objects today; kept a group so it rides the same chip row.
+  { slug: "units_rework", label: "Rework", members: {
+    truck: ["REWORK"],
+    trailer: ["REWORK"] } },
 ];
 
 // Default COLUMNS + sort per object = the object's current /units base view (truck → the `all` view's
@@ -538,14 +544,14 @@ function unitsHomeViewsFor(object: UnitsHomeObject): ListView[] {
     columns: d.columns, defaultSort: d.defaultSort,
     // no statusSelect, no filters ⇒ listViewDefinition yields no status filter at all.
   };
-  // Chip display order: All Active · the six groups · All.
+  // Chip display order: All Active · the seven groups · All.
   return [active, ...groups, all];
 }
 
 /** The Units-home canned views, truck then trailer. A SEPARATE set from LIST_VIEWS (see note above). */
 export const UNITS_HOME_VIEWS: ListView[] = [...unitsHomeViewsFor("truck"), ...unitsHomeViewsFor("trailer")];
 
-/** The Units-home preset views for a unit object, in chip order (All Active · six groups · All). fcr-sales
+/** The Units-home preset views for a unit object, in chip order (All Active · seven groups · All). fcr-sales
  *  /units consumes these as its preset chips, and the `units_active` view's `statusSelect` as the
  *  individual-status dropdown. Pass each to `listViewDefinition` to get a runnable ReportDefinition. */
 export function unitsHomeViews(object: UnitsHomeObject): ListView[] {

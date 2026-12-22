@@ -434,6 +434,12 @@ const UNITS_GROUPS = [
             truck: ["Delivered", "Total Loss", "Sold - Total Loss", "Donor", "No Repair"],
             trailer: ["Delivered", "Total Loss", "Do Not Repair"]
         } },
+    // Rework — a unit that came back for more work after delivery. Its own chip (Van 2026-12-22), not buried
+    // in the status dropdown. Single-member on both objects today; kept a group so it rides the same chip row.
+    { slug: "units_rework", label: "Rework", members: {
+            truck: ["REWORK"],
+            trailer: ["REWORK"]
+        } },
 ];
 // Default COLUMNS + sort per object = the object's current /units base view (truck → the `all` view's
 // TRUCK_COLS/notify_date desc; trailer → the `trailers` view's TRAILER_PIPELINE_COLS/days_in_status desc),
@@ -466,12 +472,12 @@ function unitsHomeViewsFor(object) {
         columns: d.columns, defaultSort: d.defaultSort,
         // no statusSelect, no filters ⇒ listViewDefinition yields no status filter at all.
     };
-    // Chip display order: All Active · the six groups · All.
+    // Chip display order: All Active · the seven groups · All.
     return [active, ...groups, all];
 }
 /** The Units-home canned views, truck then trailer. A SEPARATE set from LIST_VIEWS (see note above). */
 export const UNITS_HOME_VIEWS = [...unitsHomeViewsFor("truck"), ...unitsHomeViewsFor("trailer")];
-/** The Units-home preset views for a unit object, in chip order (All Active · six groups · All). fcr-sales
+/** The Units-home preset views for a unit object, in chip order (All Active · seven groups · All). fcr-sales
  *  /units consumes these as its preset chips, and the `units_active` view's `statusSelect` as the
  *  individual-status dropdown. Pass each to `listViewDefinition` to get a runnable ReportDefinition. */
 export function unitsHomeViews(object) {

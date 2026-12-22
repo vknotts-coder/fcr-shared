@@ -28,7 +28,7 @@ export declare const UNITS_ALL_ACTIVE_SLUG = "units_active";
 export declare const UNITS_ALL_SLUG = "units_all";
 /** The Units-home canned views, truck then trailer. A SEPARATE set from LIST_VIEWS (see note above). */
 export declare const UNITS_HOME_VIEWS: ListView[];
-/** The Units-home preset views for a unit object, in chip order (All Active · six groups · All). fcr-sales
+/** The Units-home preset views for a unit object, in chip order (All Active · seven groups · All). fcr-sales
  *  /units consumes these as its preset chips, and the `units_active` view's `statusSelect` as the
  *  individual-status dropdown. Pass each to `listViewDefinition` to get a runnable ReportDefinition. */
 export declare function unitsHomeViews(object: UnitsHomeObject): ListView[];
