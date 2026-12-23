@@ -13,4 +13,4 @@ export { customerDeleteBlockers, softDeleteCustomer, restoreCustomer, } from "./
 export { listCustomerContacts, findContactReferences, softDeleteContact, restoreContact, } from "./contact-delete.js";
 export { SF_OBJECT, CHILD_PARTS_OBJECT, SF_CONTACT_OBJECT, SF_CUSTOMER_OBJECT, isDupMarked, purgeDueUnits, purgeDueContacts, purgeDueCustomers, listPendingDeletes, } from "./purge.js";
 export { recordDeleteUsers, canDeleteRecords, } from "./flags.js";
-export { APPROVED_TRIGGER_BY_TYPE, APPROVED_STATUS, APPROVED_SOURCE_STATUS, decideApprovedMove, } from "./approve.js";
+export { APPROVED_TRIGGER_BY_TYPE, APPROVED_STATUS, APPROVED_SOURCE_STATUS, decideApprovedMove, REVISED_TRIGGER_BY_TYPE, REVISED_RESET_SOURCE_STATUS, decideRevisedReset, } from "./approve.js";

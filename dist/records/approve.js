@@ -62,3 +62,61 @@ export async function decideApprovedMove(q, opts) {
     formData.set("status", APPROVED_STATUS); // ride the same atomic updateUnit write
     return true;
 }
+// ── Revised-estimate RESET (the inverse of decideApprovedMove) ──────────────────────────────────────────────
+// When a REVISED estimate is issued on a unit whose estimate was already approved, the prior approval is stale —
+// the customer must re-approve. So: clear the Estimate Approved date AND move the status back to "Awaiting
+// Approval" (Van, 2026-12-23). Like the other moves, this INJECTS into the SAME formData so the status change +
+// the date clear ride the one atomic updateUnit write (reverse-syncing Status__c + Estimate_Approved__c:null
+// field-scoped, event_log'd). SF's own flow only stamps the approved date FORWARD (IsNull-guarded) and its
+// Estimate-Approved validation rule is deactivated, so clearing it is app-owned and lands.
+//
+// Revised estimate is a TRUCK concept (trailers have no revised-estimate date), so this is a no-op on trailers.
+// Guards (mirror the sibling moves):
+//  - `live` — gated with the revised-date write (estimating: estimateEditEnabled(); sales: SALES_APPROVE_LIVE),
+//    so a crafted POST can't fire the reset while the date itself is dark-stripped.
+//  - SOURCE = "Approved" ONLY — the reset undoes an approval, so it fires only from Approved. (A revised date on
+//    an Estimating unit is the forward decideAwaitingApprovalMove's job; the two are mutually exclusive by
+//    source status, so at most one injects `status`.)
+//  - CHANGED-only — fires only when the submitted revised date differs from its stored value (mirrors SF's
+//    IsChanged), so re-saving an unrelated field on an approved unit that already has the date does not reset it.
+// ⚠ "Approved → Awaiting Approval" is NOT a legal board transition (board/lanes LEGAL_SOURCES) — this is a
+// dedicated business reset, so the caller must NOT route it through the board's isLegalTransition guard.
+/** The revised-estimate DATE column per unit type whose new/changed value means "a revised estimate was issued".
+ *  Truck only (`revised_esimate_date`, the historical column spelling); trailers have no revised-estimate date. */
+export const REVISED_TRIGGER_BY_TYPE = {
+    truck: "revised_esimate_date",
+    trailer: null,
+};
+export const REVISED_RESET_SOURCE_STATUS = "Awaiting Approval";
+/**
+ * Decide whether the revised-estimate reset fires. When it does, MUTATES `formData` — injects
+ * status="Awaiting Approval" AND clears the approved-date column (so it reverse-syncs `Estimate_Approved__c:
+ * null`) — and returns true; the caller runs its one atomic updateUnit write and back-fills the Awaiting-Approval
+ * milestones for the persisted status. No-op (returns false, formData untouched) when the flag is off, the type
+ * has no revised date (trailer), no revised date is submitted, it is unchanged from storage, the unit is missing,
+ * or its stored status is not "Approved".
+ */
+export async function decideRevisedReset(q, opts) {
+    const { type, id, formData, live } = opts;
+    if (!live)
+        return false; // gated with the revised-date write — can't fire while the date write is dark
+    const trigger = REVISED_TRIGGER_BY_TYPE[type]; // truck → column; trailer → null (no revised-estimate concept)
+    if (!trigger)
+        return false;
+    const submitted = (formData.get(trigger) ?? "").toString().trim();
+    if (!submitted)
+        return false; // no revised date submitted (or cleared) → no reset
+    const approvedCol = APPROVED_TRIGGER_BY_TYPE[type]; // typed-union lookup → injection-safe
+    const table = type === "truck" ? "fcr_core.truck" : "fcr_core.trailer";
+    const { rows } = await q.query(`SELECT ${trigger}::text AS trig, status FROM ${table} WHERE id = $1 AND deleted_at IS NULL`, [id]);
+    const before = rows[0];
+    if (!before)
+        return false;
+    if (submitted === (before.trig ?? ""))
+        return false; // CHANGED-only (mirrors SF IsChanged)
+    if (before.status !== APPROVED_STATUS)
+        return false; // reset undoes an approval → fires only FROM "Approved"
+    formData.set("status", REVISED_RESET_SOURCE_STATUS); // back to Awaiting Approval (re-approval required)
+    formData.set(approvedCol, ""); // clear the stale approved date → updateUnit writes null + dirties → reverse-sync
+    return true;
+}
