@@ -321,15 +321,26 @@ export function customerHandledArrangement(table, status) {
  * effective state, and writes the row + audit event atomically with an optimistic-concurrency
  * guard (the before-image's updated_at), so a concurrent edit can't be silently lost.
  */
-export async function updateUnit(spec, id, formData, actor, db) {
+export async function updateUnit(spec, id, formData, actor, db, 
+// `reciprocal` gates the truck #667 status↔date engine (default false = pre-#667 behavior, so a repin is
+// behavior-neutral). A consuming app passes its per-app *_LIVE flag here to turn it on after a CoW drive.
+// Ignored by the trailer engine (already live). Optional + last so existing 5-arg callers are unaffected.
+opts = {}) {
     if (!isUuid(id))
         return { ok: false, errors: [{ field: null, message: `Invalid ${spec.unitType} id.` }] };
     const edits = parseEdits(formData, spec.formFields, spec.numericCols, spec.dateCols, spec.boolCols);
     const editableColumns = spec.formFields.map((f) => f.column);
-    // Before-image includes status_date (engine-written, not an editable field) so the audit diff
-    // compares against the true prior date, plus updated_at::text as the exact-precision optimistic
-    // guard (a timestamptz round-trips to a ms-truncated Date, so key off the text form).
-    const found = await db.query(`SELECT id, updated_at::text AS __guard, status_date, ${editableColumns.join(", ")}
+    // Before-image columns = status_date (engine-written, not a form field — kept for the audit diff) + the
+    // editable form fields + EVERY spec.dateCols column, deduped. The dateCols union is load-bearing: the
+    // status engine's reciprocal guards read a milestone date's STORED value via eff()→before[col], and a
+    // paired milestone column that is NOT a form field (truck arrival_date, repair_start_date, … — in
+    // TRUCK_DATE_COLS but not TRUCK_FORM_FIELDS) would otherwise read back `undefined`, so the STATUS→DATE
+    // clobber-guard `isBlank(eff(dateField))` was always true and a manual status change OVERWROTE a real
+    // SF-synced date with today (data loss) + logged a false blank→today audit (#667 / PR #94 review).
+    // `updated_at::text` is the exact-precision optimistic-concurrency guard (a timestamptz round-trips to a
+    // ms-truncated Date, so key off the text form).
+    const beforeColumns = Array.from(new Set(["status_date", ...editableColumns, ...spec.dateCols]));
+    const found = await db.query(`SELECT id, updated_at::text AS __guard, ${beforeColumns.join(", ")}
        FROM fcr_core.${spec.table}
       WHERE id = $1 AND deleted_at IS NULL
       LIMIT 1`, [id]);
@@ -338,7 +349,7 @@ export async function updateUnit(spec, id, formData, actor, db) {
     const before = found.rows[0];
     const guard = before.__guard;
     delete before.__guard;
-    const { derived } = spec.engine(before, edits, { isNew: false });
+    const { derived } = spec.engine(before, edits, { isNew: false, reciprocal: opts.reciprocal });
     const cols = { ...edits, ...derived };
     // Durable customer-handled marker: if this edit CHANGES the status to a customer-handled value, co-stamp
     // the matching leg arrangement (forward-overwrite-guarded) so the unit stays off dispatch's board even if
@@ -406,6 +417,6 @@ export async function updateUnit(spec, id, formData, actor, db) {
     if (affected === 0) {
         return { ok: false, errors: [{ field: null, message: `This ${spec.unitType} was changed by someone else — reload and try again.` }] };
     }
-    const emails = spec.engine(before, edits, { isNew: false }).emails;
+    const emails = spec.engine(before, edits, { isNew: false, reciprocal: opts.reciprocal }).emails;
     return { ok: true, id, emails };
 }

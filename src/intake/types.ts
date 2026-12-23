@@ -32,7 +32,17 @@ export interface EngineResult {
   /** SF EmailAlert names for this transition — the CONSUMING APP decides whether/how to send
    *  (the package never sends mail; keeps `next`/Resend out of core). Empty for trucks today. */
   emails: string[];
+  /** Pipeline-order classification of this status move for the confirm-popup gate (truck engine, #667):
+   *  "normal" (forward by one ladder step), "backwards" (to an earlier ladder stage), "skip" (forward past
+   *  intermediate stages), or "none" (no status change, OR either status is off-ladder — an off-ramp like
+   *  Hold/REWORK/Total Loss, or a legacy value — which is unclassifiable and does NOT prompt). The CLIENT
+   *  renders a confirm on backwards|skip; the server re-checks an explicit "I confirm" flag. Absent on the
+   *  trailer engine (it auto-advances); optional so existing consumers are unaffected. */
+  transition?: TransitionClass;
 }
+
+/** Pipeline-order classification of a status move (#667 confirm-popup gate). */
+export type TransitionClass = "none" | "normal" | "backwards" | "skip";
 
 /** A possible-duplicate unit found by the dedupe guard. */
 export interface DuplicateHit {
@@ -124,11 +134,15 @@ export interface IntakeSpec {
   /** The unit's contact ref column (truck: "fcr_collision_contacts", trailer:
    *  "fcr_collision_contact"). The batch injects the resolved contact ref here (sf_id or UUID). */
   contactRefColumn: string;
-  /** Pure status engine: (before, edits, opts) → derived fields to merge into the write. */
+  /** Pure status engine: (before, edits, opts) → derived fields to merge into the write.
+   *  `reciprocal` (truck only, default false) gates the #667 status↔date reciprocity: off reproduces the
+   *  pre-#667 edit behavior (manual status → status_date stamp only), so a bare repin is behavior-neutral;
+   *  on enables the full reciprocal engine. Threaded from a per-app *_LIVE flag via updateUnit. The trailer
+   *  engine ignores it (trailer is already live). */
   engine: (
     before: Record<string, unknown>,
     edits: Record<string, unknown>,
-    opts: { isNew?: boolean; today?: string },
+    opts: { isNew?: boolean; today?: string; reciprocal?: boolean },
   ) => EngineResult;
   /** Pure validation over the effective after-state. */
   validate: (state: Record<string, unknown>, opts: { isNew?: boolean; before?: Record<string, unknown> }) => ValidationError[];
