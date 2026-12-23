@@ -38,7 +38,12 @@ function statusNoneOf(values, start = 1) {
 }
 // Terminal statuses excluded by the default "All active" mode.
 const TRUCK_TERMINAL = ["Delivered", "Total Loss", "Donor", "Sold - Total Loss", "No Repair"];
-const TRAILER_TERMINAL = ["Delivered", "Total Loss", "Do Not Repair"];
+const TRAILER_TERMINAL = ["Delivered", "Total Loss", "Do Not Repair", "Scrap"];
+// Terminal statuses that may still need a final invoice — the "To Invoice" inclusion set. Deliberately
+// EXCLUDES Scrap: a scrapped trailer is a hard dead-end with no invoice coming, and Scrap is hidden from
+// reports/views by design (epic fcr-trailers#120 S2). (Scrap stays in TRAILER_TERMINAL above so it's excluded
+// from the active views; this is the inclusion counterpart that must not surface it.)
+const TRAILER_TO_INVOICE = TRAILER_TERMINAL.filter((s) => s !== "Scrap");
 // (TRUCK_STATUSES / TRAILER_STATUSES — the SF Status__c picklists in pipeline order — now live in
 // status-order.ts and are imported above, so the dropdown options and the status sort rank share one array.)
 const TRUCK_COLS = ["sf_name", "vin", "status", "shop", "pickup_tow_drive", "delivery_tow_drive", "notify_date", "arrival_date", "repair_goal", "customer_name", "contacts", "invoice_1"];
@@ -87,7 +92,7 @@ export const TRUCK_WIP_EXCLUDE = [
     ...PRE_ARRIVAL_EXCLUDE, "Pickup (Dispatch)", // pre-arrival (truck's dispatch-pickup label)
 ];
 export const TRAILER_WIP_EXCLUDE = [
-    "Total Loss", "Do Not Repair", // dead-end (trailer picklist)
+    "Total Loss", "Do Not Repair", "Scrap", // dead-end (trailer picklist; Scrap #120 S2)
     "Hold", "LEGAL HOLD", // on hold
     ...PRE_ARRIVAL_EXCLUDE, "Dispatch (Pickup)", // pre-arrival (trailer's dispatch-pickup label)
 ];
@@ -272,8 +277,8 @@ const TRAILER_VIEWS = [
         columns: TRAILER_PIPELINE_COLS,
         // status ∈ terminal  AND  invoice_1 IS NULL. The isNull follows the OR'd status eq()s.
         defaultSort: sort("days_in_status", "desc"),
-        filters: [...statusOneOf(TRAILER_TERMINAL).filters, isNull("invoice_1")],
-        filterLogic: `${statusOneOf(TRAILER_TERMINAL).logic} AND ${TRAILER_TERMINAL.length + 1}`,
+        filters: [...statusOneOf(TRAILER_TO_INVOICE).filters, isNull("invoice_1")],
+        filterLogic: `${statusOneOf(TRAILER_TO_INVOICE).logic} AND ${TRAILER_TO_INVOICE.length + 1}`,
     },
     {
         slug: "past_due",
@@ -407,7 +412,7 @@ export const UNITS_ALL_SLUG = "units_all";
 // view. A test pins this equals the Closed ∪ Holds group members, so the two can never drift.
 const UNITS_ALL_ACTIVE_EXCLUDE = {
     truck: ["Delivered", "Total Loss", "Sold - Total Loss", "Donor", "No Repair", "Hold", "LEGAL HOLD", "Awaiting TL Confirmation"],
-    trailer: ["Delivered", "Total Loss", "Do Not Repair", "Hold", "LEGAL HOLD"],
+    trailer: ["Delivered", "Total Loss", "Do Not Repair", "Scrap", "Hold", "LEGAL HOLD"],
 };
 const UNITS_GROUPS = [
     { slug: "units_pickup", label: "Pickup", members: {
@@ -432,7 +437,7 @@ const UNITS_GROUPS = [
         } },
     { slug: "units_closed", label: "Closed", members: {
             truck: ["Delivered", "Total Loss", "Sold - Total Loss", "Donor", "No Repair"],
-            trailer: ["Delivered", "Total Loss", "Do Not Repair"]
+            trailer: ["Delivered", "Total Loss", "Do Not Repair", "Scrap"]
         } },
     // Rework — a unit that came back for more work after delivery. Its own chip (Van 2026-12-22), not buried
     // in the status dropdown. Single-member on both objects today; kept a group so it rides the same chip row.

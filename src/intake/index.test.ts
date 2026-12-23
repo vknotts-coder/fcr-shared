@@ -102,6 +102,26 @@ describe("trailer status engine (create seed)", () => {
     expect(r.derived.status).toBe("Total Loss");
     expect(r.derived.total_loss_date).toBeUndefined(); // kept the existing date
   });
+
+  // Scrap Date ↔ Scrap status (epic fcr-trailers#120 S2) — reciprocal, new terminal status, APP-OWNED date.
+  it("setting the Scrap Date scraps the trailer from any status (date → status)", () => {
+    const r = applyTrailerStatusEngine({ status: "Repair in Progress" }, { scrap_date: "2026-12-21" }, { today: TODAY });
+    expect(r.derived.status).toBe("Scrap");
+    expect(r.derived.status_date).toBe("2026-12-21");
+  });
+  it("picking Scrap stamps the Scrap Date if blank (status → date)", () => {
+    const r = applyTrailerStatusEngine({ status: "Approved" }, { status: "Scrap" }, { today: TODAY });
+    expect(r.derived.status).toBe("Scrap");
+    expect(r.derived.scrap_date).toBe(TODAY);
+  });
+  it("Scrap is IRREVERSIBLE — validateTrailer refuses a status change off Scrap", () => {
+    const errs = validateTrailer({ status: "Delivered" }, { before: { status: "Scrap" } });
+    expect(errs.some((e) => e.field === "status" && /scrapped trailer is final/i.test(e.message))).toBe(true);
+  });
+  it("editing a non-status field on a scrapped trailer is allowed (only the status move is blocked)", () => {
+    const errs = validateTrailer({ status: "Scrap", repair_notes: "x" }, { before: { status: "Scrap" } });
+    expect(errs.some((e) => e.field === "status")).toBe(false);
+  });
 });
 
 describe("truck status engine (create seed)", () => {

@@ -14,7 +14,7 @@ const TRAILER_STATUS_ORDER = [
     "Received", "Estimating", "Awaiting Approval", "Approved", "Awaiting Parts", "LEGAL HOLD",
     "Parts Received", "Repair in Progress", "Repair Complete", "Awaiting Delivery Info",
     "Awaiting Delivery", "Awaiting Customer Pickup", "Delivery Dispatch", "Delivered",
-    "Total Loss", "REWORK", "Hold", "Do Not Repair",
+    "Total Loss", "REWORK", "Hold", "Do Not Repair", "Scrap",
 ];
 const TYPES = ["Dry Van", "Reefer", "Flat Bed", "Tanker", "Box Truck", "Other"];
 const REPAIR_TEAMS = ["DS", "JL", "JV", "MJ", "TR", "AE"];
@@ -30,7 +30,7 @@ export const TRAILER_DATE_COLS = new Set([
     "repair_start_date", "repair_goal", "repair_completion_date",
     "delivery_eta", "delivery_dispatch_date", "delivery_date", "invoice_date", "invoice_paid_date",
     "status_date", "rework_date", "rework_start_date", "rework_end_date",
-    "total_loss_date",
+    "total_loss_date", "scrap_date",
 ]);
 // Boolean columns edited via a Yes/No select (the DB column is a real boolean, not text). Only
 // `rework` today; coerced to true/false/null so the value binds correctly to the boolean column.
@@ -51,6 +51,10 @@ export const TRAILER_FORM_FIELDS = [
     // trailer; picking Total Loss stamps it. A real `date` column (fcr_core.trailer.total_loss_date → SF
     // Total_Loss_Date__c), so it must be a TRAILER_DATE_COLS member (coercion-pair invariant, asserted below).
     { column: "total_loss_date", label: "Total Loss Date", section: "information", input: "date" },
+    // Scrap Date — reciprocal with the Scrap status (epic #120 S2). Setting it scraps the trailer; picking
+    // Scrap stamps it. APP-OWNED (no SF field) — a real `date` column in TRAILER_DATE_COLS. Scrap is terminal
+    // and irreversible (validateTrailer blocks any move off Scrap once set).
+    { column: "scrap_date", label: "Scrap Date", section: "information", input: "date" },
     // epic fcr-sales#86 S2 — the sales record page APPENDS a cross-app "note to dispatch" here. dispatch_notes is
     // an fcr_core.trailer column (added by migration 202610152000) already mapped Core→SF in the dispatch
     // reverse-sync (DISPATCH_COLS.trailer → Dispatch_Notes__c). Made a writable form field so the ONE shared
@@ -133,6 +137,9 @@ const DATE_TO_STATUS = [
     // active status (rank 18, above the whole working pipeline, so the forward-advance gate carries it there).
     // Reciprocal with STATUS_TO_DATE below (picking the status stamps the date). Mirrors SF Total_Loss_Date__c.
     { field: "total_loss_date", status: "Total Loss" },
+    // Scrap (epic #120 S2) — a NEW terminal decision, highest rank so the Scrap Date totals-then-scraps from
+    // any status. Reciprocal with STATUS_TO_DATE. Scrap is IRREVERSIBLE (validateTrailer blocks moving off it).
+    { field: "scrap_date", status: "Scrap" },
 ];
 const STATUS_TO_DATE = {
     "Dispatch (Pickup)": "pickup_dispatch_date",
@@ -154,6 +161,8 @@ const STATUS_TO_DATE = {
     Delivered: "delivery_date",
     // Picking Total Loss stamps the Total Loss Date if still blank (reciprocal with DATE_TO_STATUS above).
     "Total Loss": "total_loss_date",
+    // Picking Scrap stamps the Scrap Date if still blank (reciprocal). Terminal + irreversible (validateTrailer).
+    Scrap: "scrap_date",
 };
 const STATUS_EMAIL = {
     "Awaiting Pickup": "FCR_Trailers_Awaiting_Pickup",
@@ -344,6 +353,13 @@ export function validateTrailer(state, opts = {}) {
     }
     if (opts.isNew && state.rework === true && status !== "REWORK") {
         errors.push({ field: "rework", message: "A new trailer can't be marked Rework unless its status is REWORK." });
+    }
+    // Scrap is TERMINAL + IRREVERSIBLE (epic #120 S2, Van 2026-12-23: "scrap units don't need to be able to be
+    // added back"). Once a trailer is Scrap, its status can't move to anything else. Enforced server-side on the
+    // real write path so a crafted POST (or the status dropdown) can't bypass it. Editing OTHER fields on a
+    // scrapped trailer is still allowed — only a status change OFF Scrap is refused.
+    if (changed(["status"]) && opts.before?.status === "Scrap" && status !== "Scrap") {
+        errors.push({ field: "status", message: "A scrapped trailer is final — its status can't be changed." });
     }
     if (opts.isNew) {
         if (isBlank(state.fcr_collision_account)) {

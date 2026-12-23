@@ -123,6 +123,8 @@ export const trailerFields: RegistryField[] = [
   // Total Loss Date — the app-owned decision date reciprocal with the Total Loss status (status engine);
   // a real `date` column (NOT the timestamptz total_loss_decided_at above), mirrors SF Total_Loss_Date__c.
   dateF("total_loss_date", "Total loss date", "status"),
+  // Scrap Date — reciprocal with the (new, terminal) Scrap status; APP-OWNED date column, no SF field.
+  dateF("scrap_date", "Scrap date", "status"),
   // Contact (free-text SF contact string; section=customer alongside the account FK)
   str("fcr_collision_contact", "Contact", "customer"),
   // Computed day-counts (require reports ≥ v0.7.0). Central-tz calendar day (tzToday), matching the record

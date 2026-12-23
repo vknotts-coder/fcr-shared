@@ -268,7 +268,7 @@ describe("list views", () => {
     expect(wdef.filters.some((f) => f.field === "status" && f.op === "neq" && f.value === "Hold")).toBe(true);
     expect(wdef.filters.some((f) => f.field === "repair_start_date")).toBe(false);
     expect(wdef.filterLogic).not.toContain("OR");
-    expect(wdef.filterLogic).toBe("1 AND (2 AND 3 AND 4 AND 5 AND 6 AND 7 AND 8 AND 9)");
+    expect(wdef.filterLogic).toBe("1 AND (2 AND 3 AND 4 AND 5 AND 6 AND 7 AND 8 AND 9 AND 10)"); // +Scrap dead-end (#120 S2)
     const all = getListView("truck", "all")!;
     const adef = listViewDefinition(all, all.defaultSort, null);
     // default "All active": neq per terminal + isNull(status), OR-grouped
