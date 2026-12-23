@@ -80,6 +80,28 @@ describe("trailer status engine (create seed)", () => {
     expect(r.derived.status).toBe("REWORK");
     expect(r.derived.sf_name).toBe("T-100 - REWORK");
   });
+
+  // Total Loss Date ↔ Total Loss status (epic fcr-trailers#120 S1) — reciprocal, mirrors SF Total_Loss_Date__c.
+  it("setting the Total Loss Date totals the trailer from any active status (date → status)", () => {
+    const r = applyTrailerStatusEngine({ status: "Repair in Progress" }, { total_loss_date: "2026-12-20" }, { today: TODAY });
+    expect(r.derived.status).toBe("Total Loss");
+    expect(r.derived.status_date).toBe("2026-12-20"); // status_date tracks the advancing date, not today
+    expect(r.statusChanged).toBe(true);
+  });
+  it("picking Total Loss stamps the Total Loss Date if blank (status → date)", () => {
+    const r = applyTrailerStatusEngine({ status: "Approved" }, { status: "Total Loss" }, { today: TODAY });
+    expect(r.derived.status).toBe("Total Loss");
+    expect(r.derived.total_loss_date).toBe(TODAY);
+  });
+  it("picking Total Loss does NOT overwrite an existing Total Loss Date", () => {
+    const r = applyTrailerStatusEngine(
+      { status: "Approved", total_loss_date: "2026-11-01" },
+      { status: "Total Loss" },
+      { today: TODAY },
+    );
+    expect(r.derived.status).toBe("Total Loss");
+    expect(r.derived.total_loss_date).toBeUndefined(); // kept the existing date
+  });
 });
 
 describe("truck status engine (create seed)", () => {

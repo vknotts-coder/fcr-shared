@@ -36,6 +36,7 @@ export const TRAILER_DATE_COLS = new Set([
   "repair_start_date", "repair_goal", "repair_completion_date",
   "delivery_eta", "delivery_dispatch_date", "delivery_date", "invoice_date", "invoice_paid_date",
   "status_date", "rework_date", "rework_start_date", "rework_end_date",
+  "total_loss_date",
 ]);
 // Boolean columns edited via a Yes/No select (the DB column is a real boolean, not text). Only
 // `rework` today; coerced to true/false/null so the value binds correctly to the boolean column.
@@ -53,6 +54,10 @@ export const TRAILER_FORM_FIELDS: FormField[] = [
   { column: "sales_team", label: "Sales Team", section: "information", input: "select", options: ["", ...SALES_TEAMS] },
   { column: "hours_of_operation", label: "Hours of Operation", section: "information", input: "text" },
   { column: "status_notes", label: "Status Notes", section: "information", input: "textarea" },
+  // Total Loss Date — reciprocal with the Total Loss status (see the status engine). Setting it totals the
+  // trailer; picking Total Loss stamps it. A real `date` column (fcr_core.trailer.total_loss_date → SF
+  // Total_Loss_Date__c), so it must be a TRAILER_DATE_COLS member (coercion-pair invariant, asserted below).
+  { column: "total_loss_date", label: "Total Loss Date", section: "information", input: "date" },
   // epic fcr-sales#86 S2 — the sales record page APPENDS a cross-app "note to dispatch" here. dispatch_notes is
   // an fcr_core.trailer column (added by migration 202610152000) already mapped Core→SF in the dispatch
   // reverse-sync (DISPATCH_COLS.trailer → Dispatch_Notes__c). Made a writable form field so the ONE shared
@@ -132,6 +137,10 @@ const DATE_TO_STATUS: { field: string; status: string }[] = [
   { field: "repair_completion_date", status: "Repair Complete" },
   { field: "delivery_dispatch_date", status: "Delivery Dispatch" },
   { field: "delivery_date", status: "Delivered" },
+  // Total Loss is a DECISION, not a ladder stage — stamping the Total Loss Date totals the trailer from any
+  // active status (rank 18, above the whole working pipeline, so the forward-advance gate carries it there).
+  // Reciprocal with STATUS_TO_DATE below (picking the status stamps the date). Mirrors SF Total_Loss_Date__c.
+  { field: "total_loss_date", status: "Total Loss" },
 ];
 const STATUS_TO_DATE: Record<string, string> = {
   "Dispatch (Pickup)": "pickup_dispatch_date",
@@ -151,6 +160,8 @@ const STATUS_TO_DATE: Record<string, string> = {
   "Repair Complete": "repair_completion_date",
   "Delivery Dispatch": "delivery_dispatch_date",
   Delivered: "delivery_date",
+  // Picking Total Loss stamps the Total Loss Date if still blank (reciprocal with DATE_TO_STATUS above).
+  "Total Loss": "total_loss_date",
 };
 const STATUS_EMAIL: Record<string, string> = {
   "Awaiting Pickup": "FCR_Trailers_Awaiting_Pickup",
