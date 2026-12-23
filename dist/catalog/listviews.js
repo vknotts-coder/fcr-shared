@@ -68,7 +68,7 @@ const TRAILER_PAST_DUE_COLS = ["sf_name", "customer_name", "status", "days_in_st
 // excluded from the pre-repair Scheduling queue and the repair-overdue Past Due view.
 const TRAILER_POST_REPAIR = [
     "Repair Complete", "Awaiting Delivery Info", "Awaiting Delivery", "Awaiting Customer Pickup",
-    "Delivery Dispatch", "Delivered", "Total Loss", "Do Not Repair", "REWORK",
+    "Delivery Dispatch", "Delivered", "Total Loss", "Do Not Repair", "REWORK", "Scrap",
 ];
 // Built ONCE and reused by both views below (Scheduling + Past Due). Both place these status-excludes after
 // exactly TWO fixed filters, so they start at 1-based filter index 3 — keep that invariant if you add a fixed

@@ -102,6 +102,16 @@ describe("trailer status engine (create seed)", () => {
     expect(r.derived.status).toBe("Total Loss");
     expect(r.derived.total_loss_date).toBeUndefined(); // kept the existing date
   });
+  // Regression (fcr-shared#96 review): Total Loss ranks BELOW REWORK/Hold/Do Not Repair, so the monotonic
+  // forward-advance gate used to silently drop a Total Loss Date entered on those. DECISION_STATUSES now
+  // bypasses the gate — a Total Loss Date totals the trailer from ANY status, including the high-ranked ones.
+  for (const from of ["REWORK", "Hold", "Do Not Repair"]) {
+    it(`Total Loss Date totals a trailer currently in ${from} (rank-gate bypass)`, () => {
+      const r = applyTrailerStatusEngine({ status: from }, { total_loss_date: "2026-12-20" }, { today: TODAY });
+      expect(r.derived.status).toBe("Total Loss");
+      expect(r.derived.status_date).toBe("2026-12-20");
+    });
+  }
 
   // Scrap Date ↔ Scrap status (epic fcr-trailers#120 S2) — reciprocal, new terminal status, APP-OWNED date.
   it("setting the Scrap Date scraps the trailer from any status (date → status)", () => {
