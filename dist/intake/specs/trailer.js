@@ -155,6 +155,14 @@ const STATUS_EMAIL = {
     "Awaiting Customer Pickup": "FCR_Trailers_Awaiting_Delivery",
     "Delivery Dispatch": "FCR_Trailer_Delivery_Driver_Dispatched",
 };
+// frmDeliveryAddressEntered (SF formula): the delivery ADDRESS is fully entered. Not a milestone date, so
+// DATE_TO_STATUS can't catch it — the gap that left a trailer stuck on "Repair Complete" after delivery info
+// was entered (Kristen, 2026-12). SF decAwaiting_Delivery / Repair_Complete_and_Delivery_Entered →
+// Update_Inventory_19 sets Status = frmPickupOrDelivery.
+const DELIVERY_ADDR_FIELDS = ["delivery_address", "delivery_city", "delivery_state", "delivery_zip_code"];
+const addrAllPresent = (src) => DELIVERY_ADDR_FIELDS.every((f) => !isBlank(src(f)));
+// frmPickupOrDelivery: a customer-pickup trailer awaits the customer, everything else awaits our delivery.
+const pickupOrDelivery = (driver) => driver === CUSTOMER_PICKUP ? "Awaiting Customer Pickup" : "Awaiting Delivery";
 function rank(s) {
     const i = typeof s === "string" ? TRAILER_STATUS_ORDER.indexOf(s) : -1;
     return i === -1 ? -1 : i;
@@ -212,6 +220,28 @@ export function applyTrailerStatusEngine(before, edits, opts = {}) {
     const effStatus = derived.status ?? fromStatus;
     if (effStatus === "Approved" && eff("parts_available") === "No") {
         setStatus("Awaiting Parts", derived.status_date ?? todayStr);
+    }
+    // Delivery info (ADDRESS) entered → Awaiting Delivery / Awaiting Customer Pickup (SF frmPickupOrDelivery).
+    // Fires on the TRANSITION — the address became complete THIS submit (not already complete before) — gated
+    // to the post-repair statuses SF requires, so a trailer rests at Repair Complete with a prefilled address
+    // until the info is actually entered. Kristen's bug: delivery info set but status stayed on Repair Complete,
+    // because the address is not a date and so was never caught by the DATE_TO_STATUS advance above.
+    if ((effStatus === "Repair Complete" || effStatus === "Awaiting Delivery Info") &&
+        addrAllPresent(eff) &&
+        !addrAllPresent((f) => before[f])) {
+        const dest = pickupOrDelivery(eff("delivery_driver"));
+        if (rank(dest) > rank(effStatus)) {
+            // Drop the superseded status's stage email if this same submit's date-advance queued it (e.g.
+            // repair_completion_date + the address entered together → Repair Complete email), so we don't send a
+            // phantom alert for a status we immediately moved past.
+            const superseded = STATUS_EMAIL[effStatus];
+            if (superseded) {
+                const i = emails.indexOf(superseded);
+                if (i >= 0)
+                    emails.splice(i, 1);
+            }
+            setStatus(dest, todayStr);
+        }
     }
     // Invoice entered → stamp Invoice Date if blank (SF stamps it; no status change). SF keys off
     // BOTH Invoice_1 and Invoice_2, so a first-time entry of either stamps the date.
