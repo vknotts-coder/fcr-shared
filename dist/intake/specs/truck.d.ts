@@ -5,12 +5,10 @@ export declare const TRUCK_DATE_COLS: Set<string>;
 export declare const TRUCK_BOOL_COLS: Set<string>;
 export declare const TRUCK_FORM_FIELDS: FormField[];
 /** Classify a status move for the #667 confirm-popup gate (the engine never BLOCKS — the client confirms a
- *  backwards|skip move and the server re-checks an "I confirm" flag). "normal" = forward by one step; "skip"
- *  = forward past intermediate stages; "backwards" = to an earlier pipeline stage; "none" = no change, or
- *  either status is unknown/legacy (unclassifiable → don't prompt).
- *  ⚠ The exact friction policy (whether a forward multi-step jump, or a move into a terminal off-ramp like
- *  Hold/REWORK/Total Loss, should prompt) is a UX knob to confirm with Van/Amanda when the confirm-popup UI
- *  slice lands — this classifier is pure and its threshold can be tuned there without touching the write path. */
+ *  backwards|skip move and the server re-checks an "I confirm" flag). Ranks against TRUCK_PIPELINE_LADDER
+ *  (the linear pipeline; legacy + off-ramps excluded), so adjacency is real progression: "normal" = forward
+ *  by one ladder step; "skip" = forward past intermediate stages; "backwards" = to an earlier stage; "none"
+ *  = no change, or either status is off-ladder (off-ramp/legacy — unclassifiable, so no prompt). */
 export declare function classifyTruckTransition(from: string | null | undefined, to: string | null | undefined): TransitionClass;
 /** Truck status engine. CREATE: seed status from the pickup arrangement (Customer Drop Off mode → "Customer
  *  Drop Off"; a pickup address → "Awaiting Pickup"; else "Awaiting Pickup Info"), set notify_date +

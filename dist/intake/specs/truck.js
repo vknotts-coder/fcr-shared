@@ -189,22 +189,39 @@ const TRUCK_STATUS_TO_DATE = {
     "Delivery (Dispatch)": "delivery_driver_dispatched",
     Delivered: "delivery_date",
 };
-/** Pipeline rank of a truck status (index in TRUCK_STATUS_ORDER); -1 for unknown/legacy. */
+/** Rank for the ADVANCE / resolution logic: index in TRUCK_STATUS_ORDER (the full SF picklist, incl. the
+ *  legacy value + the off-ramps); -1 for unknown. Used to pick the highest-ranked first-time milestone date
+ *  and to gate a date-driven advance to forward-only. (Classification uses `ladderRank` below, not this.) */
 function rank(s) {
     return typeof s === "string" ? TRUCK_STATUS_ORDER.indexOf(s) : -1;
 }
+// Classification ladder (#667 review) — the LINEAR forward pipeline only, distinct from `rank`.
+// TRUCK_STATUS_ORDER is a DISPLAY/sort list: it wedges the legacy "Photo Estimate - Awaiting Approval"
+// between Awaiting Approval and Approved (so the routine Awaiting Approval → Approved move would misread as
+// "skip"), and tails a run of terminal off-ramps. Stripping both yields a ladder where adjacency = real
+// workflow progression. A status NOT on the ladder (an off-ramp like Hold/REWORK/Total Loss, or the legacy
+// value) is unranked, so a move into or out of it classifies as "none" (no confirm prompt) — deliberate
+// off-ramps aren't "out of order". The friction threshold can still be tuned here when the confirm-popup UI
+// slice lands + Amanda sees it live, without touching the write path.
+const TRUCK_OFF_RAMP = new Set([
+    "Photo Estimate - Awaiting Approval", // legacy — on old records, absent from the active picklist
+    "Hold", "Awaiting TL Confirmation", "LEGAL HOLD", "Total Loss", "Donor",
+    "Sold - Total Loss", "No Repair", "REWORK", "FCR OWNED",
+]);
+const TRUCK_PIPELINE_LADDER = TRUCK_STATUS_ORDER.filter((s) => !TRUCK_OFF_RAMP.has(s));
+function ladderRank(s) {
+    return typeof s === "string" ? TRUCK_PIPELINE_LADDER.indexOf(s) : -1;
+}
 /** Classify a status move for the #667 confirm-popup gate (the engine never BLOCKS — the client confirms a
- *  backwards|skip move and the server re-checks an "I confirm" flag). "normal" = forward by one step; "skip"
- *  = forward past intermediate stages; "backwards" = to an earlier pipeline stage; "none" = no change, or
- *  either status is unknown/legacy (unclassifiable → don't prompt).
- *  ⚠ The exact friction policy (whether a forward multi-step jump, or a move into a terminal off-ramp like
- *  Hold/REWORK/Total Loss, should prompt) is a UX knob to confirm with Van/Amanda when the confirm-popup UI
- *  slice lands — this classifier is pure and its threshold can be tuned there without touching the write path. */
+ *  backwards|skip move and the server re-checks an "I confirm" flag). Ranks against TRUCK_PIPELINE_LADDER
+ *  (the linear pipeline; legacy + off-ramps excluded), so adjacency is real progression: "normal" = forward
+ *  by one ladder step; "skip" = forward past intermediate stages; "backwards" = to an earlier stage; "none"
+ *  = no change, or either status is off-ladder (off-ramp/legacy — unclassifiable, so no prompt). */
 export function classifyTruckTransition(from, to) {
     if (!from || !to || from === to)
         return "none";
-    const rf = rank(from);
-    const rt = rank(to);
+    const rf = ladderRank(from);
+    const rt = ladderRank(to);
     if (rf === -1 || rt === -1)
         return "none";
     if (rt < rf)
@@ -267,9 +284,14 @@ export function applyTruckStatusEngine(before, edits, opts = {}) {
     // Status → date: a manual status change (to a different, non-blank value) stamps its paired milestone date
     // if that date is still blank, + status_date.
     const manual = "status" in edits && !isBlank(edits.status) && edits.status !== fromStatus ? edits.status : null;
-    if (advanced && (!manual || rank(advanced.status) >= rank(manual))) {
-        if (rank(advanced.status) > rank(fromStatus))
-            setStatus(advanced.status, advanced.date);
+    // A first-time milestone date advances the status ONLY when it moves FORWARD and out-ranks (or ties) any
+    // manual pick. Otherwise fall through to the manual branch — the write path merges `edits.status` either
+    // way, so a backwards/lateral manual move happens regardless; the engine must OWN it (stamp status_date +
+    // the paired date, and let the transition classify it), not leave `derived` empty so the move persists
+    // silently with a "none" classification + stale status_date (#667 / PR #94 review).
+    const dateAdvances = !!advanced && (!manual || rank(advanced.status) >= rank(manual)) && rank(advanced.status) > rank(fromStatus);
+    if (dateAdvances && advanced) {
+        setStatus(advanced.status, advanced.date);
     }
     else if (manual) {
         setStatus(manual, todayStr);
@@ -277,14 +299,17 @@ export function applyTruckStatusEngine(before, edits, opts = {}) {
         if (dateField && isBlank(eff(dateField)))
             derived[dateField] = todayStr;
     }
-    const toStatus = derived.status ?? fromStatus;
+    // Report against the EFFECTIVE final status that will actually persist: derived.status wins the write
+    // path's `{ ...edits, ...derived }` merge; else the raw manual edit; else unchanged. Classifying off
+    // `derived.status` alone let a manual move the date-branch declined read as "none" and slip the confirm gate.
+    const finalStatus = derived.status ?? manual ?? fromStatus;
     return {
         derived,
-        statusChanged: !!derived.status,
+        statusChanged: finalStatus !== fromStatus,
         fromStatus,
-        toStatus: toStatus ?? null,
+        toStatus: finalStatus ?? null,
         emails: [],
-        transition: classifyTruckTransition(fromStatus, derived.status ?? null),
+        transition: classifyTruckTransition(fromStatus, finalStatus),
     };
 }
 // A changed-scoped restricted-picklist guard, shared by the estimator_name / truck_make / tires rules so the

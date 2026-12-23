@@ -172,11 +172,26 @@ describe("truck status engine (reciprocal edit — #667)", () => {
     expect(applyTruckStatusEngine({ status: "Estimating" }, { status: "Awaiting Approval" }, { today: TODAY }).transition).toBe("normal");
     expect(applyTruckStatusEngine({ status: "Estimating" }, { status: "Complete" }, { today: TODAY }).transition).toBe("skip");
   });
-  it("⚠ LEGACY-GAP WART: Awaiting Approval → Approved classifies 'skip', NOT 'normal', because the legacy " +
-     "'Photo Estimate - Awaiting Approval' value sits between them in TRUCK_STATUS_ORDER — so a normal approval " +
-     "would trigger the confirm popup. Faithful to Van's 'order = TRUCK_STATUS_ORDER' call; flagged for the UI " +
-     "slice / Amanda to decide whether to drop the legacy value from the classification rank.", () => {
-    expect(applyTruckStatusEngine({ status: "Awaiting Approval" }, { status: "Approved" }, { today: TODAY }).transition).toBe("skip");
+  it("LEGACY-GAP RESOLVED (ladder, #94 review): Awaiting Approval → Approved is 'normal', not 'skip' — the legacy 'Photo Estimate - Awaiting Approval' is excluded from the classification ladder", () => {
+    expect(applyTruckStatusEngine({ status: "Awaiting Approval" }, { status: "Approved" }, { today: TODAY }).transition).toBe("normal");
+  });
+  it("off-ramp moves don't prompt: into REWORK and out of Total Loss both classify 'none'", () => {
+    expect(applyTruckStatusEngine({ status: "Repair in Progress" }, { status: "REWORK" }, { today: TODAY }).transition).toBe("none");
+    expect(applyTruckStatusEngine({ status: "Total Loss" }, { status: "Estimating" }, { today: TODAY }).transition).toBe("none");
+  });
+  it("Fix B (#94 review) — a backwards manual move coinciding with a first-time milestone date is OWNED by the engine, not silently persisted: status + status_date stamped, classified 'backwards'", () => {
+    // before Complete; user picks Estimating (backwards) AND enters a first-time awaiting_parts_date. The date
+    // would advance to Awaiting Parts, but that is not forward of Complete, so the manual move wins — and the
+    // engine must stamp + classify it (the write path persists edits.status regardless).
+    const r = applyTruckStatusEngine(
+      { status: "Complete" },
+      { status: "Estimating", awaiting_parts_date: TODAY },
+      { today: TODAY },
+    );
+    expect(r.derived.status).toBe("Estimating");
+    expect(r.derived.status_date).toBe(TODAY);
+    expect(r.statusChanged).toBe(true);
+    expect(r.transition).toBe("backwards");
   });
 });
 
@@ -190,6 +205,28 @@ describe("classifyTruckTransition (pure)", () => {
     expect(classifyTruckTransition("Approved", "Estimating")).toBe("backwards");
     expect(classifyTruckTransition("Estimating", "Awaiting Approval")).toBe("normal");
     expect(classifyTruckTransition("Awaiting Pickup Info", "Estimating")).toBe("skip");
+  });
+});
+
+describe("updateUnit truck — Fix A (#94 review): before-image fetches non-form-field milestone date cols", () => {
+  const ID = "77777777-7777-7777-7777-777777777777";
+  const beforeRow = { id: ID, __guard: "2026-09-16T00:00:00.000Z", status: "Approved", repair_start_date: new Date("2026-02-01") };
+  it("the before-image SELECT includes milestone date columns that are NOT truck form fields", async () => {
+    const { db, calls } = fakeDb((text) => (text.includes("__guard") ? { rows: [beforeRow] } : { rows: [], rowCount: 1 }));
+    await updateUnit(truckSpec, ID, form({ status: "Repair in Progress" }), { username: "vknotts", name: "Van" }, db);
+    const sel = calls.find((c) => c.text.includes("__guard"));
+    expect(sel).toBeTruthy();
+    expect(sel!.text).toContain("repair_start_date");
+    expect(sel!.text).toContain("awaiting_parts_date");
+  });
+  it("a status change into a stage whose milestone date is already stored does NOT re-stamp it (no clobber/data-loss)", async () => {
+    const { db, calls } = fakeDb((text) => (text.includes("__guard") ? { rows: [beforeRow] } : { rows: [], rowCount: 1 }));
+    const res = await updateUnit(truckSpec, ID, form({ status: "Repair in Progress" }), { username: "vknotts", name: "Van" }, db);
+    expect(res.ok).toBe(true);
+    const upd = calls.find((c) => c.text.includes("UPDATE fcr_core.truck"));
+    expect(upd).toBeTruthy();
+    expect(upd!.text).not.toContain("repair_start_date ="); // the stored SF date is preserved, not overwritten with today
+    expect(upd!.text).toContain("status =");
   });
 });
 
