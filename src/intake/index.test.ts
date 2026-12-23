@@ -851,4 +851,13 @@ describe("trailer status engine — delivery info → Awaiting Delivery (Kristen
     expect(r.emails).toContain("FCR_Trailers_Awaiting_Delivery");
     expect(r.emails).not.toContain("FCR_Trailers_Repair_Complete");
   });
+  it("same-submit repair-complete + address still stamps completion 100%", () => {
+    const r = applyTrailerStatusEngine(
+      { status: "Approved" },
+      { repair_completion_date: "2026-09-14", ...addr },
+      { today: TODAY_D },
+    );
+    expect(r.derived.status).toBe("Awaiting Delivery");
+    expect(r.derived.completetion_percentage).toBe(100);
+  });
 });

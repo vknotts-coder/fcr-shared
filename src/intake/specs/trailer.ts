@@ -257,6 +257,10 @@ export function applyTrailerStatusEngine(
         const i = emails.indexOf(superseded);
         if (i >= 0) emails.splice(i, 1);
       }
+      // If this submit also brought the trailer through Repair Complete (repair_completion_date + address
+      // entered together), stamp completion 100% here — applyCompletionAndRework won't, since effStatus is now
+      // Awaiting Delivery, not Repair Complete.
+      if (effStatus === "Repair Complete") derived.completetion_percentage = 100;
       setStatus(dest, todayStr);
     }
   }
@@ -309,7 +313,7 @@ function applyCompletionAndRework(
   const effStatus = (derived.status as string) ?? (before.status as string | null);
   if (effStatus === "Repair Complete") derived.completetion_percentage = 100;
   if (effStatus === "Awaiting Delivery" && eff("delivery_driver") === CUSTOMER_PICKUP) {
-    derived.status = "Awaiting Customer Pickup";
+    derived.status = pickupOrDelivery(eff("delivery_driver"));
   }
 }
 
