@@ -168,16 +168,18 @@ export const TRUCK_FORM_FIELDS = [
 // have that trailers don't key off different column names (truck `estimate_completed`/`estimate_approved`,
 // `driver_dispatched_date`/`delivery_driver_dispatched`), so this is a distinct table, not a shared one.
 //
-// ⚠ ACTIVATION (slice 1 — #94 review): the two directions have different reach TODAY.
-//   • STATUS→DATE (set a status → stamp its paired milestone date) is LIVE for all 9 pairs now, because
-//     `status` is a form field, so a status change reaches the engine and the paired date is written via
-//     `derived`.
-//   • DATE→STATUS (set a milestone date → advance the status) only fires for a date that actually reaches
-//     the engine's `edits`, i.e. a TRUCK_FORM_FIELDS member. Today that is ONLY estimate_completed +
-//     estimate_approved. The other 7 columns are in TRUCK_DATE_COLS (so updateUnit coerces/diffs + field-
-//     scoped reverse-syncs them) but are NOT yet editable form fields, so `parseEdits` never delivers them
-//     and their DATE→STATUS advance is DORMANT until the per-app repin slice adds them to the truck edit
-//     surface (with the #667 confirm UI). The 9-pair table is the full, intentional spec for that slice.
+// ⚠ ACTIVATION — OFF BY DEFAULT. Both directions are gated behind `opts.reciprocal` (see the DARK BY DEFAULT
+// note in applyTruckStatusEngine below): with it off, a bare repin is behavior-neutral — a manual status
+// change stamps status_date only. When a consuming app turns it ON (its per-app *_LIVE flag, after a CoW
+// drive), the two directions have different REACH:
+//   • STATUS→DATE (set a status → stamp its paired milestone date) covers all 9 pairs, because `status` is a
+//     form field so a status change reaches the engine and the paired date is written via `derived`.
+//   • DATE→STATUS (set a milestone date → advance the status) only fires for a date that reaches the engine's
+//     `edits`, i.e. a TRUCK_FORM_FIELDS member — today ONLY estimate_completed + estimate_approved. The other
+//     7 columns are in TRUCK_DATE_COLS (so updateUnit coerces/diffs + field-scoped reverse-syncs them) but are
+//     NOT yet editable form fields, so `parseEdits` never delivers them and their advance stays DORMANT until
+//     the per-app repin slice adds them to the truck edit surface (with the #667 confirm UI). The 9-pair table
+//     is the full, intentional spec for that slice.
 const TRUCK_DATE_TO_STATUS = [
     { field: "arrival_date", status: "Estimating" },
     { field: "estimate_completed", status: "Awaiting Approval" },
@@ -282,20 +284,22 @@ export function applyTruckStatusEngine(before, edits, opts = {}) {
             transition: "none",
         };
     }
+    // The manual status change (to a different, non-blank value) — detected ONCE here and reused by BOTH the
+    // dark and the reciprocal paths below, so the two branches can never disagree on what counts as a manual move.
+    const manual = "status" in edits && !isBlank(edits.status) && edits.status !== fromStatus ? edits.status : null;
     // ⚠ DARK BY DEFAULT (Van 2026-12-23: "I don't want any of this to go live yet"). The #667 reciprocity is
     // OFF unless the consuming app opts in via opts.reciprocal — threaded from a per-app *_LIVE flag through
     // updateUnit. Off reproduces the PRE-#667 edit behavior EXACTLY: a manual status change stamps status_date
     // only, with NO date↔status reciprocity and NO paired-date stamping. So a bare repin to this @fcr/core
     // version is behavior-neutral for trucks; each app flips its flag only after its own CoW runtime drive.
     if (!opts.reciprocal) {
-        const manualOnly = "status" in edits && !isBlank(edits.status) && edits.status !== fromStatus ? edits.status : null;
-        if (manualOnly)
+        if (manual)
             derived.status_date = todayStr;
         return {
             derived,
-            statusChanged: !!manualOnly,
+            statusChanged: !!manual,
             fromStatus,
-            toStatus: manualOnly ?? fromStatus,
+            toStatus: manual ?? fromStatus,
             emails: [],
             transition: "none",
         };
@@ -310,9 +314,6 @@ export function applyTruckStatusEngine(before, edits, opts = {}) {
                 advanced = { status, date: String(edits[field]) };
         }
     }
-    // Status → date: a manual status change (to a different, non-blank value) stamps its paired milestone date
-    // if that date is still blank, + status_date.
-    const manual = "status" in edits && !isBlank(edits.status) && edits.status !== fromStatus ? edits.status : null;
     // A first-time milestone date advances the status ONLY when it moves FORWARD and out-ranks (or ties) any
     // manual pick. Otherwise fall through to the manual branch — the write path merges `edits.status` either
     // way, so a backwards/lateral manual move happens regardless; the engine must OWN it (stamp status_date +

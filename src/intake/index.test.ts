@@ -10,6 +10,7 @@ import {
   TRAILER_BOOL_COLS,
 } from "./specs/trailer.js";
 import { applyTruckStatusEngine, classifyTruckTransition, validateTruck, truckSpec, TRUCK_NUMERIC_COLS, TRUCK_DATE_COLS } from "./specs/truck.js";
+import { TRUCK_STATUS_ORDER } from "../catalog/status-order.js";
 import type { Queryable } from "../rbac/index.js";
 
 // A programmable fake Queryable: hand it a handler that returns rows (+ optional rowCount) per
@@ -205,6 +206,26 @@ describe("truck status engine (reciprocal edit — #667)", () => {
     expect(man.derived.estimate_approved).toBeUndefined(); // no paired-date stamp when dark
     expect(man.derived.status_date).toBe(TODAY); // only status_date, exactly like the pre-#667 engine
     expect(man.transition).toBe("none");
+  });
+});
+
+describe("truck engine rank source — drift guard (#94 review)", () => {
+  // The engine borrows its progression rank from TRUCK_STATUS_ORDER, a list owned by an unrelated feature
+  // (list-view display sort). Nothing structurally couples the two, so a future display reorder could silently
+  // change the engine's forward-only advance / highest-wins / skip-vs-backwards verdicts. This guard pins the
+  // monotonic pipeline progression the engine depends on: a reorder that breaks it fails CI, forcing a
+  // conscious re-check rather than a silent behavior change.
+  it("TRUCK_STATUS_ORDER preserves the pipeline progression the engine's rank logic relies on", () => {
+    const progression = [
+      "Awaiting Pickup Info", "Awaiting Pickup", "Pickup (Dispatch)", "Estimating",
+      "Awaiting Approval", "Approved", "Awaiting Parts", "Repair in Progress", "Complete",
+      "Awaiting Delivery", "Delivery (Dispatch)", "Delivered",
+    ];
+    const idx = progression.map((s) => TRUCK_STATUS_ORDER.indexOf(s));
+    expect(idx.every((i) => i >= 0)).toBe(true); // every progression status is present
+    for (let i = 1; i < idx.length; i++) {
+      expect(idx[i]).toBeGreaterThan(idx[i - 1]); // strictly increasing = monotonic pipeline order
+    }
   });
 });
 
