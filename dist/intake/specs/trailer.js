@@ -153,6 +153,10 @@ const DATE_TO_STATUS = [
 // rank gate in the engine). Total Loss ranks below REWORK/Hold/Do Not Repair, so without this a Total Loss Date
 // entered on one of those would be silently dropped by the forward-only gate (fcr-shared#96 review, 2026-12-23).
 const DECISION_STATUSES = new Set(["Total Loss", "Scrap"]);
+// IRREVERSIBLE terminal(s): once here, no engine transition (even a decision-date bypass) may move the status
+// away. Scrap only, today (epic #120 S2 — "scrap can't be added back"). Total Loss is NOT irreversible (a unit
+// can be reclassified off Total Loss). validateTrailer enforces the same rule on the explicit status-edit path.
+const IRREVERSIBLE_STATUSES = new Set(["Scrap"]);
 const STATUS_TO_DATE = {
     "Dispatch (Pickup)": "pickup_dispatch_date",
     Received: "arrival_date",
@@ -243,11 +247,16 @@ export function applyTrailerStatusEngine(before, edits, opts = {}) {
         // Terminal DECISION dates (Total Loss, Scrap) are not ladder stages — they can be reached from ANY status,
         // including the high-ranked terminals REWORK/Hold/Do Not Repair that outrank Total Loss. So they BYPASS the
         // monotonic forward-advance gate (which only lets a date push status UP the pipeline) and set the status on
-        // any real change. Non-decision dates keep the forward-only gate. (Scrap's irreversibility is enforced
-        // separately in validateTrailer — the engine can move a trailer INTO Scrap from anywhere, never out of it.)
-        const advance = DECISION_STATUSES.has(advanced.status)
-            ? advanced.status !== fromStatus
-            : rank(advanced.status) > rank(fromStatus);
+        // any real change. Non-decision dates keep the forward-only gate.
+        // ⚠ IRREVERSIBLE guard (fcr-shared#96 r2 review): the engine must NEVER move a trailer OUT of an irreversible
+        // terminal (Scrap). Without this, entering a Total Loss Date on a scrapped trailer — an allowed non-status
+        // edit — would flip it to Total Loss, un-scrapping it (validateTrailer only catches the EXPLICIT status-edit
+        // path, not this date-driven engine transition). So Scrap can be entered from anywhere but never left.
+        const advance = IRREVERSIBLE_STATUSES.has(String(fromStatus))
+            ? false
+            : DECISION_STATUSES.has(advanced.status)
+                ? advanced.status !== fromStatus
+                : rank(advanced.status) > rank(fromStatus);
         if (advance)
             setStatus(advanced.status, advanced.date);
     }

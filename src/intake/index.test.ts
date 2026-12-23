@@ -132,6 +132,16 @@ describe("trailer status engine (create seed)", () => {
     const errs = validateTrailer({ status: "Scrap", repair_notes: "x" }, { before: { status: "Scrap" } });
     expect(errs.some((e) => e.field === "status")).toBe(false);
   });
+  it("engine does NOT un-scrap via a decision date — a Total Loss Date on a Scrap trailer leaves status unchanged", () => {
+    // fcr-shared#96 r2: the decision-date bypass must never move status OFF the irreversible Scrap terminal.
+    const r = applyTrailerStatusEngine(
+      { status: "Scrap", scrap_date: "2026-12-01" },
+      { total_loss_date: "2026-12-20" },
+      { today: TODAY },
+    );
+    expect(r.derived.status).toBeUndefined(); // no status transition
+    expect(r.statusChanged).toBe(false);
+  });
 });
 
 describe("truck status engine (create seed)", () => {
