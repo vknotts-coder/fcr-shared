@@ -65,6 +65,10 @@ export const truckFields: RegistryField[] = [
   str("invoice_2", "Invoice #2", "status"),
   str("invoice_3", "Invoice #3", "status"),
   str("invoice_4", "Invoice #4", "status"),
+  // Customer-provided purchase order (SF PO__c → po, varchar(35); forward- AND reverse-synced — po is in the
+  // dispatch truck field-scoped reverse set). An identifier, not a dollar amount, so NOT financials-gated,
+  // matching invoice_1. Surfaced as a list column so staff can see/filter which trucks have a PO.
+  str("po", "PO #", "status"),
   // Rework checkbox (SF Rework__c → rework boolean). The Final List excludes reworked trucks (SF "Rework = false").
   bool("rework", "Rework", "status"),
   str("contacts", "Contacts", "customer", "fcr_collision_contacts"),
