@@ -801,3 +801,63 @@ describe("customerHandledArrangement — status → durable leg arrangement", ()
     expect(customerHandledArrangement("donor", "Customer Drop Off")).toBeNull();
   });
 });
+
+describe("trailer status engine — delivery info → Awaiting Delivery (Kristen, #657)", () => {
+  const TODAY_D = "2026-09-15";
+  const addr = {
+    delivery_address: "100 Dock St", delivery_city: "Livingston", delivery_state: "TN", delivery_zip_code: "38570",
+  };
+  it("delivery info entered on a Repair Complete trailer → Awaiting Delivery", () => {
+    const r = applyTrailerStatusEngine({ status: "Repair Complete" }, { ...addr }, { today: TODAY_D });
+    expect(r.derived.status).toBe("Awaiting Delivery");
+    expect(r.derived.status_date).toBe(TODAY_D);
+    expect(r.emails).toContain("FCR_Trailers_Awaiting_Delivery");
+  });
+  it("delivery info + CUSTOMER PICKUP driver → Awaiting Customer Pickup", () => {
+    const r = applyTrailerStatusEngine(
+      { status: "Repair Complete" },
+      { ...addr, delivery_driver: "CUSTOMER PICKUP" },
+      { today: TODAY_D },
+    );
+    expect(r.derived.status).toBe("Awaiting Customer Pickup");
+  });
+  it("incomplete delivery address → no move (negative control)", () => {
+    const r = applyTrailerStatusEngine(
+      { status: "Repair Complete" },
+      { delivery_address: "100 Dock St", delivery_city: "Livingston", delivery_state: "TN" },
+      { today: TODAY_D },
+    );
+    expect(r.derived.status).toBeUndefined();
+  });
+  it("pre-repair status → no move even with a full address (SF precondition)", () => {
+    const r = applyTrailerStatusEngine({ status: "Estimating" }, { ...addr }, { today: TODAY_D });
+    expect(r.derived.status).toBeUndefined();
+  });
+  it("address ALREADY complete → no re-fire on an unrelated edit (newly-entered guard)", () => {
+    const r = applyTrailerStatusEngine(
+      { status: "Repair Complete", ...addr },
+      { delivery_notes: "call ahead" },
+      { today: TODAY_D },
+    );
+    expect(r.derived.status).toBeUndefined();
+  });
+  it("same-submit repair-complete + address drops the superseded Repair-Complete email", () => {
+    const r = applyTrailerStatusEngine(
+      { status: "Approved" },
+      { repair_completion_date: "2026-09-14", ...addr },
+      { today: TODAY_D },
+    );
+    expect(r.derived.status).toBe("Awaiting Delivery");
+    expect(r.emails).toContain("FCR_Trailers_Awaiting_Delivery");
+    expect(r.emails).not.toContain("FCR_Trailers_Repair_Complete");
+  });
+  it("same-submit repair-complete + address still stamps completion 100%", () => {
+    const r = applyTrailerStatusEngine(
+      { status: "Approved" },
+      { repair_completion_date: "2026-09-14", ...addr },
+      { today: TODAY_D },
+    );
+    expect(r.derived.status).toBe("Awaiting Delivery");
+    expect(r.derived.completetion_percentage).toBe(100);
+  });
+});
