@@ -178,6 +178,17 @@ export const TRUCK_FORM_FIELDS: FormField[] = [
 // (SF VR `Awaiting_Approval_Status_Complete_Date` + alert `FCR_Collision_Estimate_Completed`). Pairs trucks
 // have that trailers don't key off different column names (truck `estimate_completed`/`estimate_approved`,
 // `driver_dispatched_date`/`delivery_driver_dispatched`), so this is a distinct table, not a shared one.
+//
+// ⚠ ACTIVATION (slice 1 — #94 review): the two directions have different reach TODAY.
+//   • STATUS→DATE (set a status → stamp its paired milestone date) is LIVE for all 9 pairs now, because
+//     `status` is a form field, so a status change reaches the engine and the paired date is written via
+//     `derived`.
+//   • DATE→STATUS (set a milestone date → advance the status) only fires for a date that actually reaches
+//     the engine's `edits`, i.e. a TRUCK_FORM_FIELDS member. Today that is ONLY estimate_completed +
+//     estimate_approved. The other 7 columns are in TRUCK_DATE_COLS (so updateUnit coerces/diffs + field-
+//     scoped reverse-syncs them) but are NOT yet editable form fields, so `parseEdits` never delivers them
+//     and their DATE→STATUS advance is DORMANT until the per-app repin slice adds them to the truck edit
+//     surface (with the #667 confirm UI). The 9-pair table is the full, intentional spec for that slice.
 const TRUCK_DATE_TO_STATUS: { field: string; status: string }[] = [
   { field: "arrival_date", status: "Estimating" },
   { field: "estimate_completed", status: "Awaiting Approval" },

@@ -33,8 +33,9 @@ export interface EngineResult {
    *  (the package never sends mail; keeps `next`/Resend out of core). Empty for trucks today. */
   emails: string[];
   /** Pipeline-order classification of this status move for the confirm-popup gate (truck engine, #667):
-   *  "normal" (forward by one / into a terminal off-ramp), "backwards" (to an earlier pipeline stage),
-   *  "skip" (forward past intermediate stages), or "none" (no status change / unclassifiable). The CLIENT
+   *  "normal" (forward by one ladder step), "backwards" (to an earlier ladder stage), "skip" (forward past
+   *  intermediate stages), or "none" (no status change, OR either status is off-ladder — an off-ramp like
+   *  Hold/REWORK/Total Loss, or a legacy value — which is unclassifiable and does NOT prompt). The CLIENT
    *  renders a confirm on backwards|skip; the server re-checks an explicit "I confirm" flag. Absent on the
    *  trailer engine (it auto-advances); optional so existing consumers are unaffected. */
   transition?: TransitionClass;
