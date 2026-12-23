@@ -262,7 +262,7 @@ export function classifyTruckTransition(from: string | null | undefined, to: str
 export function applyTruckStatusEngine(
   before: Record<string, unknown>,
   edits: Record<string, unknown>,
-  opts: { isNew?: boolean; today?: string } = {},
+  opts: { isNew?: boolean; today?: string; reciprocal?: boolean } = {},
 ): EngineResult {
   const todayStr = opts.today ?? today();
   const eff = (field: string): unknown => (field in edits ? edits[field] : before[field]);
@@ -290,6 +290,25 @@ export function applyTruckStatusEngine(
       statusChanged: true,
       fromStatus,
       toStatus: (derived.status as string) ?? (eff("status") as string) ?? initial,
+      emails: [],
+      transition: "none",
+    };
+  }
+
+  // ⚠ DARK BY DEFAULT (Van 2026-12-23: "I don't want any of this to go live yet"). The #667 reciprocity is
+  // OFF unless the consuming app opts in via opts.reciprocal — threaded from a per-app *_LIVE flag through
+  // updateUnit. Off reproduces the PRE-#667 edit behavior EXACTLY: a manual status change stamps status_date
+  // only, with NO date↔status reciprocity and NO paired-date stamping. So a bare repin to this @fcr/core
+  // version is behavior-neutral for trucks; each app flips its flag only after its own CoW runtime drive.
+  if (!opts.reciprocal) {
+    const manualOnly =
+      "status" in edits && !isBlank(edits.status) && edits.status !== fromStatus ? (edits.status as string) : null;
+    if (manualOnly) derived.status_date = todayStr;
+    return {
+      derived,
+      statusChanged: !!manualOnly,
+      fromStatus,
+      toStatus: manualOnly ?? fromStatus,
       emails: [],
       transition: "none",
     };

@@ -20,6 +20,7 @@ export declare function classifyTruckTransition(from: string | null | undefined,
 export declare function applyTruckStatusEngine(before: Record<string, unknown>, edits: Record<string, unknown>, opts?: {
     isNew?: boolean;
     today?: string;
+    reciprocal?: boolean;
 }): EngineResult;
 export declare function validateTruck(state: Record<string, unknown>, opts?: {
     isNew?: boolean;

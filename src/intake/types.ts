@@ -134,11 +134,15 @@ export interface IntakeSpec {
   /** The unit's contact ref column (truck: "fcr_collision_contacts", trailer:
    *  "fcr_collision_contact"). The batch injects the resolved contact ref here (sf_id or UUID). */
   contactRefColumn: string;
-  /** Pure status engine: (before, edits, opts) → derived fields to merge into the write. */
+  /** Pure status engine: (before, edits, opts) → derived fields to merge into the write.
+   *  `reciprocal` (truck only, default false) gates the #667 status↔date reciprocity: off reproduces the
+   *  pre-#667 edit behavior (manual status → status_date stamp only), so a bare repin is behavior-neutral;
+   *  on enables the full reciprocal engine. Threaded from a per-app *_LIVE flag via updateUnit. The trailer
+   *  engine ignores it (trailer is already live). */
   engine: (
     before: Record<string, unknown>,
     edits: Record<string, unknown>,
-    opts: { isNew?: boolean; today?: string },
+    opts: { isNew?: boolean; today?: string; reciprocal?: boolean },
   ) => EngineResult;
   /** Pure validation over the effective after-state. */
   validate: (state: Record<string, unknown>, opts: { isNew?: boolean; before?: Record<string, unknown> }) => ValidationError[];

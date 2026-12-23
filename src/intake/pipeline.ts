@@ -406,6 +406,10 @@ export async function updateUnit(
   formData: FormData,
   actor: Actor,
   db: Queryable,
+  // `reciprocal` gates the truck #667 status↔date engine (default false = pre-#667 behavior, so a repin is
+  // behavior-neutral). A consuming app passes its per-app *_LIVE flag here to turn it on after a CoW drive.
+  // Ignored by the trailer engine (already live). Optional + last so existing 5-arg callers are unaffected.
+  opts: { reciprocal?: boolean } = {},
 ): Promise<SaveResult> {
   if (!isUuid(id)) return { ok: false, errors: [{ field: null, message: `Invalid ${spec.unitType} id.` }] };
 
@@ -434,7 +438,7 @@ export async function updateUnit(
   const guard = before.__guard as string;
   delete before.__guard;
 
-  const { derived } = spec.engine(before, edits, { isNew: false });
+  const { derived } = spec.engine(before, edits, { isNew: false, reciprocal: opts.reciprocal });
   const cols: Record<string, unknown> = { ...edits, ...derived };
 
   // Durable customer-handled marker: if this edit CHANGES the status to a customer-handled value, co-stamp
@@ -510,6 +514,6 @@ export async function updateUnit(
     return { ok: false, errors: [{ field: null, message: `This ${spec.unitType} was changed by someone else — reload and try again.` }] };
   }
 
-  const emails = spec.engine(before, edits, { isNew: false }).emails;
+  const emails = spec.engine(before, edits, { isNew: false, reciprocal: opts.reciprocal }).emails;
   return { ok: true, id, emails };
 }

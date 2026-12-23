@@ -282,6 +282,24 @@ export function applyTruckStatusEngine(before, edits, opts = {}) {
             transition: "none",
         };
     }
+    // ⚠ DARK BY DEFAULT (Van 2026-12-23: "I don't want any of this to go live yet"). The #667 reciprocity is
+    // OFF unless the consuming app opts in via opts.reciprocal — threaded from a per-app *_LIVE flag through
+    // updateUnit. Off reproduces the PRE-#667 edit behavior EXACTLY: a manual status change stamps status_date
+    // only, with NO date↔status reciprocity and NO paired-date stamping. So a bare repin to this @fcr/core
+    // version is behavior-neutral for trucks; each app flips its flag only after its own CoW runtime drive.
+    if (!opts.reciprocal) {
+        const manualOnly = "status" in edits && !isBlank(edits.status) && edits.status !== fromStatus ? edits.status : null;
+        if (manualOnly)
+            derived.status_date = todayStr;
+        return {
+            derived,
+            statusChanged: !!manualOnly,
+            fromStatus,
+            toStatus: manualOnly ?? fromStatus,
+            emails: [],
+            transition: "none",
+        };
+    }
     // Date → status: a milestone date set for the FIRST time (blank → value) advances the status to its paired
     // value. The highest-ranked such date wins (several milestones in one submit), and only FORWARD (a date can
     // never pull the status to an earlier stage). Mirrors applyTrailerStatusEngine.

@@ -103,39 +103,39 @@ describe("truck status engine (reciprocal edit — #667)", () => {
   // DATE → STATUS: a first-time milestone date advances the status to its paired value + stamps status_date
   // = that date (not today), mirroring the trailer engine.
   it("setting repair_start_date (blank before) → Repair in Progress, status_date = that date", () => {
-    const r = applyTruckStatusEngine({ status: "Approved" }, { repair_start_date: TODAY }, { today: TODAY });
+    const r = applyTruckStatusEngine({ status: "Approved" }, { repair_start_date: TODAY }, { today: TODAY, reciprocal: true });
     expect(r.derived.status).toBe("Repair in Progress");
     expect(r.derived.status_date).toBe(TODAY);
     expect(r.statusChanged).toBe(true);
   });
   it("the ADDED pair: setting estimate_completed → Awaiting Approval (omitted from the original #667 table)", () => {
-    const r = applyTruckStatusEngine({ status: "Estimating" }, { estimate_completed: TODAY }, { today: TODAY });
+    const r = applyTruckStatusEngine({ status: "Estimating" }, { estimate_completed: TODAY }, { today: TODAY, reciprocal: true });
     expect(r.derived.status).toBe("Awaiting Approval");
   });
   it("highest-ranked date wins when several milestones are set in one submit", () => {
     const r = applyTruckStatusEngine(
       { status: "Estimating" },
       { repair_start_date: TODAY, estimate_approved: TODAY },
-      { today: TODAY },
+      { today: TODAY, reciprocal: true },
     );
     expect(r.derived.status).toBe("Repair in Progress"); // outranks Approved
   });
   it("a date never pulls the status BACKWARD (arrival_date on a Complete truck is a no-op advance)", () => {
-    const r = applyTruckStatusEngine({ status: "Complete" }, { arrival_date: TODAY }, { today: TODAY });
+    const r = applyTruckStatusEngine({ status: "Complete" }, { arrival_date: TODAY }, { today: TODAY, reciprocal: true });
     expect(r.derived.status).toBeUndefined();
   });
   it("a date already set before (not a first-time entry) does not re-advance", () => {
     const r = applyTruckStatusEngine(
       { status: "Approved", repair_start_date: PAST },
       { repair_start_date: TODAY },
-      { today: TODAY },
+      { today: TODAY, reciprocal: true },
     );
     expect(r.derived.status).toBeUndefined();
   });
 
   // STATUS → DATE: a manual status change stamps its paired milestone date (if blank) + status_date today.
   it("manual status → Approved stamps estimate_approved (blank) + status_date today", () => {
-    const r = applyTruckStatusEngine({ status: "Awaiting Approval" }, { status: "Approved" }, { today: TODAY });
+    const r = applyTruckStatusEngine({ status: "Awaiting Approval" }, { status: "Approved" }, { today: TODAY, reciprocal: true });
     expect(r.derived.status).toBe("Approved");
     expect(r.derived.estimate_approved).toBe(TODAY);
     expect(r.derived.status_date).toBe(TODAY);
@@ -144,7 +144,7 @@ describe("truck status engine (reciprocal edit — #667)", () => {
     const r = applyTruckStatusEngine(
       { status: "Awaiting Approval", estimate_approved: PAST },
       { status: "Approved" },
-      { today: TODAY },
+      { today: TODAY, reciprocal: true },
     );
     expect(r.derived.estimate_approved).toBeUndefined(); // kept the existing date
     expect(r.derived.status).toBe("Approved");
@@ -155,7 +155,7 @@ describe("truck status engine (reciprocal edit — #667)", () => {
     const r = applyTruckStatusEngine(
       { status: "Approved", estimate_approved: PAST },
       { status: "Approved" },
-      { today: TODAY },
+      { today: TODAY, reciprocal: true },
     );
     expect(r.derived).toEqual({});
     expect(r.statusChanged).toBe(false);
@@ -163,21 +163,21 @@ describe("truck status engine (reciprocal edit — #667)", () => {
 
   // TRANSITION CLASSIFICATION (the confirm-popup gate — engine never blocks).
   it("a backwards manual move is ALLOWED (status set) and classified 'backwards'", () => {
-    const r = applyTruckStatusEngine({ status: "Complete" }, { status: "Estimating" }, { today: TODAY });
+    const r = applyTruckStatusEngine({ status: "Complete" }, { status: "Estimating" }, { today: TODAY, reciprocal: true });
     expect(r.derived.status).toBe("Estimating"); // not blocked
     expect(r.transition).toBe("backwards");
   });
   it("forward-by-one is 'normal'; forward past stages is 'skip'", () => {
     // Estimating → Awaiting Approval is adjacent in TRUCK_STATUS_ORDER → normal.
-    expect(applyTruckStatusEngine({ status: "Estimating" }, { status: "Awaiting Approval" }, { today: TODAY }).transition).toBe("normal");
-    expect(applyTruckStatusEngine({ status: "Estimating" }, { status: "Complete" }, { today: TODAY }).transition).toBe("skip");
+    expect(applyTruckStatusEngine({ status: "Estimating" }, { status: "Awaiting Approval" }, { today: TODAY, reciprocal: true }).transition).toBe("normal");
+    expect(applyTruckStatusEngine({ status: "Estimating" }, { status: "Complete" }, { today: TODAY, reciprocal: true }).transition).toBe("skip");
   });
   it("LEGACY-GAP RESOLVED (ladder, #94 review): Awaiting Approval → Approved is 'normal', not 'skip' — the legacy 'Photo Estimate - Awaiting Approval' is excluded from the classification ladder", () => {
-    expect(applyTruckStatusEngine({ status: "Awaiting Approval" }, { status: "Approved" }, { today: TODAY }).transition).toBe("normal");
+    expect(applyTruckStatusEngine({ status: "Awaiting Approval" }, { status: "Approved" }, { today: TODAY, reciprocal: true }).transition).toBe("normal");
   });
   it("off-ramp moves don't prompt: into REWORK and out of Total Loss both classify 'none'", () => {
-    expect(applyTruckStatusEngine({ status: "Repair in Progress" }, { status: "REWORK" }, { today: TODAY }).transition).toBe("none");
-    expect(applyTruckStatusEngine({ status: "Total Loss" }, { status: "Estimating" }, { today: TODAY }).transition).toBe("none");
+    expect(applyTruckStatusEngine({ status: "Repair in Progress" }, { status: "REWORK" }, { today: TODAY, reciprocal: true }).transition).toBe("none");
+    expect(applyTruckStatusEngine({ status: "Total Loss" }, { status: "Estimating" }, { today: TODAY, reciprocal: true }).transition).toBe("none");
   });
   it("Fix B (#94 review) — a backwards manual move coinciding with a first-time milestone date is OWNED by the engine, not silently persisted: status + status_date stamped, classified 'backwards'", () => {
     // before Complete; user picks Estimating (backwards) AND enters a first-time awaiting_parts_date. The date
@@ -186,12 +186,25 @@ describe("truck status engine (reciprocal edit — #667)", () => {
     const r = applyTruckStatusEngine(
       { status: "Complete" },
       { status: "Estimating", awaiting_parts_date: TODAY },
-      { today: TODAY },
+      { today: TODAY, reciprocal: true },
     );
     expect(r.derived.status).toBe("Estimating");
     expect(r.derived.status_date).toBe(TODAY);
     expect(r.statusChanged).toBe(true);
     expect(r.transition).toBe("backwards");
+  });
+
+  // DARK DEFAULT (Van 2026-12-23) — without opts.reciprocal the engine reproduces the pre-#667 behavior:
+  // a manual status change stamps status_date ONLY; no date→status advance, no paired-date stamp. So a bare
+  // repin is behavior-neutral for trucks until a per-app flag opts in.
+  it("DARK (no reciprocal): manual status change stamps status_date only — no advance, no paired-date stamp", () => {
+    const adv = applyTruckStatusEngine({ status: "Approved" }, { repair_start_date: TODAY }, { today: TODAY });
+    expect(adv.derived.status).toBeUndefined(); // date does NOT advance status when dark
+    const man = applyTruckStatusEngine({ status: "Awaiting Approval" }, { status: "Approved" }, { today: TODAY });
+    expect(man.derived.status).toBeUndefined(); // engine doesn't own the status move when dark
+    expect(man.derived.estimate_approved).toBeUndefined(); // no paired-date stamp when dark
+    expect(man.derived.status_date).toBe(TODAY); // only status_date, exactly like the pre-#667 engine
+    expect(man.transition).toBe("none");
   });
 });
 
@@ -221,7 +234,7 @@ describe("updateUnit truck — Fix A (#94 review): before-image fetches non-form
   });
   it("a status change into a stage whose milestone date is already stored does NOT re-stamp it (no clobber/data-loss)", async () => {
     const { db, calls } = fakeDb((text) => (text.includes("__guard") ? { rows: [beforeRow] } : { rows: [], rowCount: 1 }));
-    const res = await updateUnit(truckSpec, ID, form({ status: "Repair in Progress" }), { username: "vknotts", name: "Van" }, db);
+    const res = await updateUnit(truckSpec, ID, form({ status: "Repair in Progress" }), { username: "vknotts", name: "Van" }, db, { reciprocal: true });
     expect(res.ok).toBe(true);
     const upd = calls.find((c) => c.text.includes("UPDATE fcr_core.truck"));
     expect(upd).toBeTruthy();

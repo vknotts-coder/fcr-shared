@@ -321,7 +321,11 @@ export function customerHandledArrangement(table, status) {
  * effective state, and writes the row + audit event atomically with an optimistic-concurrency
  * guard (the before-image's updated_at), so a concurrent edit can't be silently lost.
  */
-export async function updateUnit(spec, id, formData, actor, db) {
+export async function updateUnit(spec, id, formData, actor, db, 
+// `reciprocal` gates the truck #667 status↔date engine (default false = pre-#667 behavior, so a repin is
+// behavior-neutral). A consuming app passes its per-app *_LIVE flag here to turn it on after a CoW drive.
+// Ignored by the trailer engine (already live). Optional + last so existing 5-arg callers are unaffected.
+opts = {}) {
     if (!isUuid(id))
         return { ok: false, errors: [{ field: null, message: `Invalid ${spec.unitType} id.` }] };
     const edits = parseEdits(formData, spec.formFields, spec.numericCols, spec.dateCols, spec.boolCols);
@@ -345,7 +349,7 @@ export async function updateUnit(spec, id, formData, actor, db) {
     const before = found.rows[0];
     const guard = before.__guard;
     delete before.__guard;
-    const { derived } = spec.engine(before, edits, { isNew: false });
+    const { derived } = spec.engine(before, edits, { isNew: false, reciprocal: opts.reciprocal });
     const cols = { ...edits, ...derived };
     // Durable customer-handled marker: if this edit CHANGES the status to a customer-handled value, co-stamp
     // the matching leg arrangement (forward-overwrite-guarded) so the unit stays off dispatch's board even if
@@ -413,6 +417,6 @@ export async function updateUnit(spec, id, formData, actor, db) {
     if (affected === 0) {
         return { ok: false, errors: [{ field: null, message: `This ${spec.unitType} was changed by someone else — reload and try again.` }] };
     }
-    const emails = spec.engine(before, edits, { isNew: false }).emails;
+    const emails = spec.engine(before, edits, { isNew: false, reciprocal: opts.reciprocal }).emails;
     return { ok: true, id, emails };
 }

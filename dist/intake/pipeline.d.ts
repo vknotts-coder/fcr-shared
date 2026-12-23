@@ -48,5 +48,7 @@ export declare function customerHandledArrangement(table: string, status: string
  * effective state, and writes the row + audit event atomically with an optimistic-concurrency
  * guard (the before-image's updated_at), so a concurrent edit can't be silently lost.
  */
-export declare function updateUnit(spec: IntakeSpec, id: string, formData: FormData, actor: Actor, db: Queryable): Promise<SaveResult>;
+export declare function updateUnit(spec: IntakeSpec, id: string, formData: FormData, actor: Actor, db: Queryable, opts?: {
+    reciprocal?: boolean;
+}): Promise<SaveResult>;
 //# sourceMappingURL=pipeline.d.ts.map
