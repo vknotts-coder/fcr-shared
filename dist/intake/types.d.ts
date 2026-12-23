@@ -24,7 +24,15 @@ export interface EngineResult {
     /** SF EmailAlert names for this transition — the CONSUMING APP decides whether/how to send
      *  (the package never sends mail; keeps `next`/Resend out of core). Empty for trucks today. */
     emails: string[];
+    /** Pipeline-order classification of this status move for the confirm-popup gate (truck engine, #667):
+     *  "normal" (forward by one / into a terminal off-ramp), "backwards" (to an earlier pipeline stage),
+     *  "skip" (forward past intermediate stages), or "none" (no status change / unclassifiable). The CLIENT
+     *  renders a confirm on backwards|skip; the server re-checks an explicit "I confirm" flag. Absent on the
+     *  trailer engine (it auto-advances); optional so existing consumers are unaffected. */
+    transition?: TransitionClass;
 }
+/** Pipeline-order classification of a status move (#667 confirm-popup gate). */
+export type TransitionClass = "none" | "normal" | "backwards" | "skip";
 /** A possible-duplicate unit found by the dedupe guard. */
 export interface DuplicateHit {
     unitType: string;

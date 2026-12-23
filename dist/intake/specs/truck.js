@@ -5,6 +5,7 @@
 // this seeds the initial status from the pickup arrangement and stamps status_date on a manual
 // status change, nothing more. Columns verified against fcr-dispatch db/fcr_core.schema.sql.
 import { today } from "../../reports/dates.js";
+import { TRUCK_STATUS_ORDER } from "../../catalog/status-order.js";
 import { isBlank, makeChanged, US_STATES, VIN_MAX_LENGTH, YES_NO } from "../coerce.js";
 const CUSTOMER_DROP_OFF_MODE = "Customer Drop Off";
 const PICKUP_MODES = ["Tow", "Drive", "Customer Drop Off", "Other"];
@@ -48,6 +49,13 @@ export const TRUCK_DATE_COLS = new Set([
     "estimate_sent_date", "estimate_completed", "estimate_approved", "estimate_finalized",
     "revised_esimate_date",
     "actual_delivery_date",
+    // Milestone date columns the reciprocal status engine reads (DATE_TO_STATUS) and stamps (STATUS_TO_DATE),
+    // ported from FCR_Collision_Status_Flow (#667). Added here so updateUnit coerces + diffs them as calendar
+    // dates (date-aware diffChanges) and so a derived stamp reverse-syncs field-scoped. All verified to exist on
+    // fcr_core.truck as `date` columns (db/fcr_core.schema.sql). estimate_completed/estimate_approved were
+    // already present above (estimate edit surface).
+    "arrival_date", "awaiting_parts_date", "repair_start_date", "repair_completion_date",
+    "driver_dispatched_date", "delivery_driver_dispatched", "delivery_date",
 ]);
 // `rework` is a real boolean column edited via a Yes/No <select>; coerced to true/false/null (blank) so the
 // value binds to the boolean column (mirrors TRAILER_BOOL_COLS). Added with the billing section (epic #28 B).
@@ -151,15 +159,76 @@ export const TRUCK_FORM_FIELDS = [
     { column: "total_billed_hours", label: "Total Billed Hours", section: "finalized", input: "number" },
     { column: "finalized_total_sales", label: "Finalized Total Sales", section: "finalized", input: "number" },
 ];
-/** Truck status seed/stamp. CREATE: seed status from the pickup arrangement (Customer Drop Off
- *  mode → "Customer Drop Off"; a pickup address → "Awaiting Pickup"; else "Awaiting Pickup Info"),
- *  set notify_date + status_date to today if blank. UPDATE: a manual status change stamps
- *  status_date today (no milestone back-fill — deferred). No emails (truck alerts unspecced). */
+// ── Status↔date reciprocal engine (#667) ──────────────────────────────────────────
+// Ported from FCR_Collision_Status_Flow's decStatus_Decision. The status+date pairings are copied verbatim
+// from Salesforce's own (now-deactivated) status+date validation rules, cross-checked against the alert
+// config's dateSet/statusReached pairs (src/lib/alerts/config/truck.ts in fcr-dispatch). ⚠ This set adds
+// `Awaiting Approval ↔ estimate_completed` which the original #667 scope table omitted — it IS a real pair
+// (SF VR `Awaiting_Approval_Status_Complete_Date` + alert `FCR_Collision_Estimate_Completed`). Pairs trucks
+// have that trailers don't key off different column names (truck `estimate_completed`/`estimate_approved`,
+// `driver_dispatched_date`/`delivery_driver_dispatched`), so this is a distinct table, not a shared one.
+const TRUCK_DATE_TO_STATUS = [
+    { field: "arrival_date", status: "Estimating" },
+    { field: "estimate_completed", status: "Awaiting Approval" },
+    { field: "estimate_approved", status: "Approved" },
+    { field: "awaiting_parts_date", status: "Awaiting Parts" },
+    { field: "repair_start_date", status: "Repair in Progress" },
+    { field: "repair_completion_date", status: "Complete" },
+    { field: "driver_dispatched_date", status: "Pickup (Dispatch)" },
+    { field: "delivery_driver_dispatched", status: "Delivery (Dispatch)" },
+    { field: "delivery_date", status: "Delivered" },
+];
+const TRUCK_STATUS_TO_DATE = {
+    Estimating: "arrival_date",
+    "Awaiting Approval": "estimate_completed",
+    Approved: "estimate_approved",
+    "Awaiting Parts": "awaiting_parts_date",
+    "Repair in Progress": "repair_start_date",
+    Complete: "repair_completion_date",
+    "Pickup (Dispatch)": "driver_dispatched_date",
+    "Delivery (Dispatch)": "delivery_driver_dispatched",
+    Delivered: "delivery_date",
+};
+/** Pipeline rank of a truck status (index in TRUCK_STATUS_ORDER); -1 for unknown/legacy. */
+function rank(s) {
+    return typeof s === "string" ? TRUCK_STATUS_ORDER.indexOf(s) : -1;
+}
+/** Classify a status move for the #667 confirm-popup gate (the engine never BLOCKS — the client confirms a
+ *  backwards|skip move and the server re-checks an "I confirm" flag). "normal" = forward by one step; "skip"
+ *  = forward past intermediate stages; "backwards" = to an earlier pipeline stage; "none" = no change, or
+ *  either status is unknown/legacy (unclassifiable → don't prompt).
+ *  ⚠ The exact friction policy (whether a forward multi-step jump, or a move into a terminal off-ramp like
+ *  Hold/REWORK/Total Loss, should prompt) is a UX knob to confirm with Van/Amanda when the confirm-popup UI
+ *  slice lands — this classifier is pure and its threshold can be tuned there without touching the write path. */
+export function classifyTruckTransition(from, to) {
+    if (!from || !to || from === to)
+        return "none";
+    const rf = rank(from);
+    const rt = rank(to);
+    if (rf === -1 || rt === -1)
+        return "none";
+    if (rt < rf)
+        return "backwards";
+    if (rt > rf + 1)
+        return "skip";
+    return "normal";
+}
+/** Truck status engine. CREATE: seed status from the pickup arrangement (Customer Drop Off mode → "Customer
+ *  Drop Off"; a pickup address → "Awaiting Pickup"; else "Awaiting Pickup Info"), set notify_date +
+ *  status_date to today if blank. UPDATE (#667): RECIPROCAL — a first-time milestone date advances the status
+ *  to its paired value (highest-ranked such date wins, forward only), and a manual status change stamps its
+ *  paired milestone date (if blank) + status_date. Real-change-only: a no-op re-save derives nothing. The
+ *  net move is classified (transition) for the confirm gate. No emails (truck alerts run via the #229
+ *  reconcile-scan engine, not this write path). */
 export function applyTruckStatusEngine(before, edits, opts = {}) {
     const todayStr = opts.today ?? today();
     const eff = (field) => (field in edits ? edits[field] : before[field]);
     const derived = {};
     const fromStatus = before.status ?? null;
+    const setStatus = (status, statusDate) => {
+        derived.status = status;
+        derived.status_date = statusDate;
+    };
     if (opts.isNew) {
         const mode = eff("pickup_tow_drive");
         const hasPickupAddr = PICKUP_ADDR_FIELDS.some((f) => !isBlank(eff(f)));
@@ -176,12 +245,47 @@ export function applyTruckStatusEngine(before, edits, opts = {}) {
         if (isBlank(eff("notify_date")))
             derived.notify_date = todayStr;
         derived.status_date = todayStr;
-        return { derived, statusChanged: true, fromStatus, toStatus: derived.status ?? eff("status") ?? initial, emails: [] };
+        return {
+            derived,
+            statusChanged: true,
+            fromStatus,
+            toStatus: derived.status ?? eff("status") ?? initial,
+            emails: [],
+            transition: "none",
+        };
     }
+    // Date → status: a milestone date set for the FIRST time (blank → value) advances the status to its paired
+    // value. The highest-ranked such date wins (several milestones in one submit), and only FORWARD (a date can
+    // never pull the status to an earlier stage). Mirrors applyTrailerStatusEngine.
+    let advanced = null;
+    for (const { field, status } of TRUCK_DATE_TO_STATUS) {
+        if (!isBlank(edits[field]) && isBlank(before[field])) {
+            if (!advanced || rank(status) > rank(advanced.status))
+                advanced = { status, date: String(edits[field]) };
+        }
+    }
+    // Status → date: a manual status change (to a different, non-blank value) stamps its paired milestone date
+    // if that date is still blank, + status_date.
     const manual = "status" in edits && !isBlank(edits.status) && edits.status !== fromStatus ? edits.status : null;
-    if (manual)
-        derived.status_date = todayStr;
-    return { derived, statusChanged: !!manual, fromStatus, toStatus: manual ?? fromStatus, emails: [] };
+    if (advanced && (!manual || rank(advanced.status) >= rank(manual))) {
+        if (rank(advanced.status) > rank(fromStatus))
+            setStatus(advanced.status, advanced.date);
+    }
+    else if (manual) {
+        setStatus(manual, todayStr);
+        const dateField = TRUCK_STATUS_TO_DATE[manual];
+        if (dateField && isBlank(eff(dateField)))
+            derived[dateField] = todayStr;
+    }
+    const toStatus = derived.status ?? fromStatus;
+    return {
+        derived,
+        statusChanged: !!derived.status,
+        fromStatus,
+        toStatus: toStatus ?? null,
+        emails: [],
+        transition: classifyTruckTransition(fromStatus, derived.status ?? null),
+    };
 }
 // A changed-scoped restricted-picklist guard, shared by the estimator_name / truck_make / tires rules so the
 // scoping can't drift between copies (and the next restricted field — License Tag — is one row, not a 4th copy).

@@ -9,7 +9,7 @@ import {
   TRAILER_DATE_COLS,
   TRAILER_BOOL_COLS,
 } from "./specs/trailer.js";
-import { applyTruckStatusEngine, validateTruck, truckSpec, TRUCK_NUMERIC_COLS, TRUCK_DATE_COLS } from "./specs/truck.js";
+import { applyTruckStatusEngine, classifyTruckTransition, validateTruck, truckSpec, TRUCK_NUMERIC_COLS, TRUCK_DATE_COLS } from "./specs/truck.js";
 import type { Queryable } from "../rbac/index.js";
 
 // A programmable fake Queryable: hand it a handler that returns rows (+ optional rowCount) per
@@ -95,6 +95,101 @@ describe("truck status engine (create seed)", () => {
   it("an explicit status pick is not overridden by the seed", () => {
     const r = applyTruckStatusEngine({}, { status: "Awaiting Pickup", pickup_city: "" }, { isNew: true, today: TODAY });
     expect(r.derived.status).toBeUndefined(); // user's pick stands; engine doesn't seed over it
+  });
+});
+
+describe("truck status engine (reciprocal edit — #667)", () => {
+  const PAST = "2026-01-01";
+  // DATE → STATUS: a first-time milestone date advances the status to its paired value + stamps status_date
+  // = that date (not today), mirroring the trailer engine.
+  it("setting repair_start_date (blank before) → Repair in Progress, status_date = that date", () => {
+    const r = applyTruckStatusEngine({ status: "Approved" }, { repair_start_date: TODAY }, { today: TODAY });
+    expect(r.derived.status).toBe("Repair in Progress");
+    expect(r.derived.status_date).toBe(TODAY);
+    expect(r.statusChanged).toBe(true);
+  });
+  it("the ADDED pair: setting estimate_completed → Awaiting Approval (omitted from the original #667 table)", () => {
+    const r = applyTruckStatusEngine({ status: "Estimating" }, { estimate_completed: TODAY }, { today: TODAY });
+    expect(r.derived.status).toBe("Awaiting Approval");
+  });
+  it("highest-ranked date wins when several milestones are set in one submit", () => {
+    const r = applyTruckStatusEngine(
+      { status: "Estimating" },
+      { repair_start_date: TODAY, estimate_approved: TODAY },
+      { today: TODAY },
+    );
+    expect(r.derived.status).toBe("Repair in Progress"); // outranks Approved
+  });
+  it("a date never pulls the status BACKWARD (arrival_date on a Complete truck is a no-op advance)", () => {
+    const r = applyTruckStatusEngine({ status: "Complete" }, { arrival_date: TODAY }, { today: TODAY });
+    expect(r.derived.status).toBeUndefined();
+  });
+  it("a date already set before (not a first-time entry) does not re-advance", () => {
+    const r = applyTruckStatusEngine(
+      { status: "Approved", repair_start_date: PAST },
+      { repair_start_date: TODAY },
+      { today: TODAY },
+    );
+    expect(r.derived.status).toBeUndefined();
+  });
+
+  // STATUS → DATE: a manual status change stamps its paired milestone date (if blank) + status_date today.
+  it("manual status → Approved stamps estimate_approved (blank) + status_date today", () => {
+    const r = applyTruckStatusEngine({ status: "Awaiting Approval" }, { status: "Approved" }, { today: TODAY });
+    expect(r.derived.status).toBe("Approved");
+    expect(r.derived.estimate_approved).toBe(TODAY);
+    expect(r.derived.status_date).toBe(TODAY);
+  });
+  it("manual status → Approved does NOT clobber an already-set estimate_approved", () => {
+    const r = applyTruckStatusEngine(
+      { status: "Awaiting Approval", estimate_approved: PAST },
+      { status: "Approved" },
+      { today: TODAY },
+    );
+    expect(r.derived.estimate_approved).toBeUndefined(); // kept the existing date
+    expect(r.derived.status).toBe("Approved");
+  });
+
+  // Real-change-only.
+  it("a no-op re-save (status unchanged, date already present) derives nothing", () => {
+    const r = applyTruckStatusEngine(
+      { status: "Approved", estimate_approved: PAST },
+      { status: "Approved" },
+      { today: TODAY },
+    );
+    expect(r.derived).toEqual({});
+    expect(r.statusChanged).toBe(false);
+  });
+
+  // TRANSITION CLASSIFICATION (the confirm-popup gate — engine never blocks).
+  it("a backwards manual move is ALLOWED (status set) and classified 'backwards'", () => {
+    const r = applyTruckStatusEngine({ status: "Complete" }, { status: "Estimating" }, { today: TODAY });
+    expect(r.derived.status).toBe("Estimating"); // not blocked
+    expect(r.transition).toBe("backwards");
+  });
+  it("forward-by-one is 'normal'; forward past stages is 'skip'", () => {
+    // Estimating → Awaiting Approval is adjacent in TRUCK_STATUS_ORDER → normal.
+    expect(applyTruckStatusEngine({ status: "Estimating" }, { status: "Awaiting Approval" }, { today: TODAY }).transition).toBe("normal");
+    expect(applyTruckStatusEngine({ status: "Estimating" }, { status: "Complete" }, { today: TODAY }).transition).toBe("skip");
+  });
+  it("⚠ LEGACY-GAP WART: Awaiting Approval → Approved classifies 'skip', NOT 'normal', because the legacy " +
+     "'Photo Estimate - Awaiting Approval' value sits between them in TRUCK_STATUS_ORDER — so a normal approval " +
+     "would trigger the confirm popup. Faithful to Van's 'order = TRUCK_STATUS_ORDER' call; flagged for the UI " +
+     "slice / Amanda to decide whether to drop the legacy value from the classification rank.", () => {
+    expect(applyTruckStatusEngine({ status: "Awaiting Approval" }, { status: "Approved" }, { today: TODAY }).transition).toBe("skip");
+  });
+});
+
+describe("classifyTruckTransition (pure)", () => {
+  it("no change / missing / unknown status → none", () => {
+    expect(classifyTruckTransition(null, "Approved")).toBe("none");
+    expect(classifyTruckTransition("Approved", "Approved")).toBe("none");
+    expect(classifyTruckTransition("Approved", "Some Legacy Status")).toBe("none");
+  });
+  it("earlier rank = backwards, +1 = normal, >+1 = skip", () => {
+    expect(classifyTruckTransition("Approved", "Estimating")).toBe("backwards");
+    expect(classifyTruckTransition("Estimating", "Awaiting Approval")).toBe("normal");
+    expect(classifyTruckTransition("Awaiting Pickup Info", "Estimating")).toBe("skip");
   });
 });
 
