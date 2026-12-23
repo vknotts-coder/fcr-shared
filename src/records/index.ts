@@ -75,4 +75,7 @@ export {
   APPROVED_STATUS,
   APPROVED_SOURCE_STATUS,
   decideApprovedMove,
+  REVISED_TRIGGER_BY_TYPE,
+  REVISED_RESET_SOURCE_STATUS,
+  decideRevisedReset,
 } from "./approve.js";

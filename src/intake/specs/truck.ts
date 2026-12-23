@@ -123,6 +123,11 @@ export const TRUCK_FORM_FIELDS: FormField[] = [
   { column: "invoice_2", label: "Invoice #2", section: "invoice", input: "text" },
   { column: "invoice_3", label: "Invoice #3", section: "invoice", input: "text" },
   { column: "invoice_4", label: "Invoice #4", section: "invoice", input: "text" },
+  // Customer-provided PO (SF PO__c → po, varchar(35)). A WRITABLE form field so updateUnit applies it + records
+  // it in dispatch_dirty_cols; po is already in the dispatch truck field-scoped reverse set, so an app edit
+  // reverse-syncs to SF PO__c. Distinct from the accounting-owned invoice numbers (Billy/sales request, PO is
+  // customer-captured). Lives in the shared spec; each app's edit UI decides whether to render it.
+  { column: "po", label: "PO #", section: "invoice", input: "text" },
   // epic fcr-sales#86 S2 — cross-app notes the sales record page APPENDS to. invoice_notes (→ manager) and
   // dispatch_notes (→ dispatch) are already fcr_core.truck columns mapped Core→SF in the dispatch reverse-sync
   // (invoice_notes in TRUCK_EDIT_COLS → Invoice_Notes__c; dispatch_notes in DISPATCH_COLS → Dispatch_Notes__c).

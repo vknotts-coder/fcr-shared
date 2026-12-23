@@ -28,4 +28,22 @@ export declare function decideApprovedMove(q: Queryable, opts: {
     formData: FormLike;
     live: boolean;
 }): Promise<boolean>;
+/** The revised-estimate DATE column per unit type whose new/changed value means "a revised estimate was issued".
+ *  Truck only (`revised_esimate_date`, the historical column spelling); trailers have no revised-estimate date. */
+export declare const REVISED_TRIGGER_BY_TYPE: Record<ApproveUnitKind, string | null>;
+export declare const REVISED_RESET_SOURCE_STATUS = "Awaiting Approval";
+/**
+ * Decide whether the revised-estimate reset fires. When it does, MUTATES `formData` — injects
+ * status="Awaiting Approval" AND clears the approved-date column (so it reverse-syncs `Estimate_Approved__c:
+ * null`) — and returns true; the caller runs its one atomic updateUnit write and back-fills the Awaiting-Approval
+ * milestones for the persisted status. No-op (returns false, formData untouched) when the flag is off, the type
+ * has no revised date (trailer), no revised date is submitted, it is unchanged from storage, the unit is missing,
+ * or its stored status is not "Approved".
+ */
+export declare function decideRevisedReset(q: Queryable, opts: {
+    type: ApproveUnitKind;
+    id: string;
+    formData: FormLike;
+    live: boolean;
+}): Promise<boolean>;
 //# sourceMappingURL=approve.d.ts.map

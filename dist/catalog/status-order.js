@@ -25,6 +25,10 @@ export const TRAILER_STATUS_ORDER = [
     "Awaiting Approval", "Approved", "Awaiting Parts", "LEGAL HOLD", "Parts Received", "Repair in Progress",
     "Repair Complete", "Awaiting Delivery Info", "Awaiting Delivery", "Awaiting Customer Pickup",
     "Delivery Dispatch", "Delivered", "Total Loss", "REWORK", "Hold", "Do Not Repair",
+    // "Scrap" (epic fcr-trailers#120 S2) — a NEW app-introduced TERMINAL status (irreversible; see the
+    // intake spec's validateTrailer + status engine). Added to the SF Status__c picklist at cutover so it
+    // reverse-syncs; listed here (highest rank) so the status dropdown offers it and a status sort ranks it last.
+    "Scrap",
 ];
 // ── Donor (salvage) stages — fcr-estimating#41. UNLIKE truck/trailer, the donor `status` column stores a
 // SLUG (on_the_way…scrapped_sold), not a human label. So the catalog field (donorStatusField below) renders

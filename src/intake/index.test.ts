@@ -81,6 +81,68 @@ describe("trailer status engine (create seed)", () => {
     expect(r.derived.status).toBe("REWORK");
     expect(r.derived.sf_name).toBe("T-100 - REWORK");
   });
+
+  // Total Loss Date ↔ Total Loss status (epic fcr-trailers#120 S1) — reciprocal, mirrors SF Total_Loss_Date__c.
+  it("setting the Total Loss Date totals the trailer from any active status (date → status)", () => {
+    const r = applyTrailerStatusEngine({ status: "Repair in Progress" }, { total_loss_date: "2026-12-20" }, { today: TODAY });
+    expect(r.derived.status).toBe("Total Loss");
+    expect(r.derived.status_date).toBe("2026-12-20"); // status_date tracks the advancing date, not today
+    expect(r.statusChanged).toBe(true);
+  });
+  it("picking Total Loss stamps the Total Loss Date if blank (status → date)", () => {
+    const r = applyTrailerStatusEngine({ status: "Approved" }, { status: "Total Loss" }, { today: TODAY });
+    expect(r.derived.status).toBe("Total Loss");
+    expect(r.derived.total_loss_date).toBe(TODAY);
+  });
+  it("picking Total Loss does NOT overwrite an existing Total Loss Date", () => {
+    const r = applyTrailerStatusEngine(
+      { status: "Approved", total_loss_date: "2026-11-01" },
+      { status: "Total Loss" },
+      { today: TODAY },
+    );
+    expect(r.derived.status).toBe("Total Loss");
+    expect(r.derived.total_loss_date).toBeUndefined(); // kept the existing date
+  });
+  // Regression (fcr-shared#96 review): Total Loss ranks BELOW REWORK/Hold/Do Not Repair, so the monotonic
+  // forward-advance gate used to silently drop a Total Loss Date entered on those. DECISION_STATUSES now
+  // bypasses the gate — a Total Loss Date totals the trailer from ANY status, including the high-ranked ones.
+  for (const from of ["REWORK", "Hold", "Do Not Repair"]) {
+    it(`Total Loss Date totals a trailer currently in ${from} (rank-gate bypass)`, () => {
+      const r = applyTrailerStatusEngine({ status: from }, { total_loss_date: "2026-12-20" }, { today: TODAY });
+      expect(r.derived.status).toBe("Total Loss");
+      expect(r.derived.status_date).toBe("2026-12-20");
+    });
+  }
+
+  // Scrap Date ↔ Scrap status (epic fcr-trailers#120 S2) — reciprocal, new terminal status, APP-OWNED date.
+  it("setting the Scrap Date scraps the trailer from any status (date → status)", () => {
+    const r = applyTrailerStatusEngine({ status: "Repair in Progress" }, { scrap_date: "2026-12-21" }, { today: TODAY });
+    expect(r.derived.status).toBe("Scrap");
+    expect(r.derived.status_date).toBe("2026-12-21");
+  });
+  it("picking Scrap stamps the Scrap Date if blank (status → date)", () => {
+    const r = applyTrailerStatusEngine({ status: "Approved" }, { status: "Scrap" }, { today: TODAY });
+    expect(r.derived.status).toBe("Scrap");
+    expect(r.derived.scrap_date).toBe(TODAY);
+  });
+  it("Scrap is IRREVERSIBLE — validateTrailer refuses a status change off Scrap", () => {
+    const errs = validateTrailer({ status: "Delivered" }, { before: { status: "Scrap" } });
+    expect(errs.some((e) => e.field === "status" && /scrapped trailer is final/i.test(e.message))).toBe(true);
+  });
+  it("editing a non-status field on a scrapped trailer is allowed (only the status move is blocked)", () => {
+    const errs = validateTrailer({ status: "Scrap", repair_notes: "x" }, { before: { status: "Scrap" } });
+    expect(errs.some((e) => e.field === "status")).toBe(false);
+  });
+  it("engine does NOT un-scrap via a decision date — a Total Loss Date on a Scrap trailer leaves status unchanged", () => {
+    // fcr-shared#96 r2: the decision-date bypass must never move status OFF the irreversible Scrap terminal.
+    const r = applyTrailerStatusEngine(
+      { status: "Scrap", scrap_date: "2026-12-01" },
+      { total_loss_date: "2026-12-20" },
+      { today: TODAY },
+    );
+    expect(r.derived.status).toBeUndefined(); // no status transition
+    expect(r.statusChanged).toBe(false);
+  });
 });
 
 describe("truck status engine (create seed)", () => {

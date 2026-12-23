@@ -268,7 +268,7 @@ describe("list views", () => {
     expect(wdef.filters.some((f) => f.field === "status" && f.op === "neq" && f.value === "Hold")).toBe(true);
     expect(wdef.filters.some((f) => f.field === "repair_start_date")).toBe(false);
     expect(wdef.filterLogic).not.toContain("OR");
-    expect(wdef.filterLogic).toBe("1 AND (2 AND 3 AND 4 AND 5 AND 6 AND 7 AND 8 AND 9)");
+    expect(wdef.filterLogic).toBe("1 AND (2 AND 3 AND 4 AND 5 AND 6 AND 7 AND 8 AND 9 AND 10)"); // +Scrap dead-end (#120 S2)
     const all = getListView("truck", "all")!;
     const adef = listViewDefinition(all, all.defaultSort, null);
     // default "All active": neq per terminal + isNull(status), OR-grouped
@@ -295,12 +295,13 @@ describe("list views", () => {
       { field: "estimate_approved_date", op: "notNull" },
       { field: "all_parts_received_date_stamped", op: "notNull" },
     ]);
-    // the remaining filters exclude the post-repair statuses (9 AND'd neq on status)
+    // the remaining filters exclude the post-repair statuses (10 AND'd neq on status, incl. Scrap #120 S2 so a
+    // scrapped trailer can't leak back into the ready-to-schedule queue — drift-guard for the dead-end set)
     expect(scdef.filters.slice(2)).toEqual([
       "Repair Complete", "Awaiting Delivery Info", "Awaiting Delivery", "Awaiting Customer Pickup",
-      "Delivery Dispatch", "Delivered", "Total Loss", "Do Not Repair", "REWORK",
+      "Delivery Dispatch", "Delivered", "Total Loss", "Do Not Repair", "REWORK", "Scrap",
     ].map((value) => ({ field: "status", op: "neq", value })));
-    expect(scdef.filterLogic).toBe("1 AND 2 AND (3 AND 4 AND 5 AND 6 AND 7 AND 8 AND 9 AND 10 AND 11)");
+    expect(scdef.filterLogic).toBe("1 AND 2 AND (3 AND 4 AND 5 AND 6 AND 7 AND 8 AND 9 AND 10 AND 11 AND 12)");
 
     // Stuck on Parts (Matt 2026-10-21): in "Awaiting Parts" status for 20+ days.
     const sp = getListView("trailer", "stuck_on_parts")!;
@@ -318,7 +319,7 @@ describe("list views", () => {
       { field: "repair_completion_date", op: "isNull" },
     ]);
     expect(pd.sort).toEqual({ field: "days_past_goal", dir: "desc" });
-    expect(pd.filterLogic).toBe("1 AND 2 AND (3 AND 4 AND 5 AND 6 AND 7 AND 8 AND 9 AND 10 AND 11)");
+    expect(pd.filterLogic).toBe("1 AND 2 AND (3 AND 4 AND 5 AND 6 AND 7 AND 8 AND 9 AND 10 AND 11 AND 12)");
   });
 
   // The contract that actually matters: every list view's definition must VALIDATE for a viewer (offered
