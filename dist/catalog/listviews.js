@@ -39,6 +39,12 @@ function statusNoneOf(values, start = 1) {
 // Terminal statuses excluded by the default "All active" mode.
 const TRUCK_TERMINAL = ["Delivered", "Total Loss", "Donor", "Sold - Total Loss", "No Repair"];
 const TRAILER_TERMINAL = ["Delivered", "Total Loss", "Do Not Repair", "Scrap"];
+// What the trailer "active" views hide by default = the terminal/closed statuses PLUS on-hold (Hold / LEGAL
+// HOLD). A trailer on hold is paused, not actively being worked, so it isn't "active" — Van 2026-12-23, after
+// the "Active Trailers" report fix. This matches UNITS_ALL_ACTIVE_EXCLUDE.trailer exactly (the /units "All
+// Active" chip already hid Holds); the ops "trailers" view now agrees. TRAILER_TERMINAL stays Holds-free — a
+// Hold is NOT closed (the Closed group/view must not swallow it; the Holds group owns it).
+const TRAILER_ACTIVE_EXCLUDE = [...TRAILER_TERMINAL, "Hold", "LEGAL HOLD"];
 // Terminal statuses that may still need a final invoice — the "To Invoice" inclusion set. Deliberately
 // EXCLUDES Scrap: a scrapped trailer is a hard dead-end with no invoice coming, and Scrap is hidden from
 // reports/views by design (epic fcr-trailers#120 S2). (Scrap stays in TRAILER_TERMINAL above so it's excluded
@@ -224,10 +230,10 @@ const TRAILER_VIEWS = [
         // days-past-due) rather than the earlier VIN/arrival/est-hours set — parity with the fcr-trailers list
         // this replaces. Only affects a consumer on reports ≥ v0.7.0 (the computed columns); older pins are
         // unaffected until they repin.
-        description: "Every active trailer. Pick a status to narrow (any status, including delivered / total loss).",
+        description: "Every active trailer (excludes delivered / total loss / do-not-repair / scrap / holds). Pick a status to narrow to any one.",
         columns: TRAILER_PIPELINE_COLS,
         defaultSort: sort("days_in_status", "desc"),
-        statusSelect: { options: TRAILER_STATUSES, activeExcludes: TRAILER_TERMINAL },
+        statusSelect: { options: TRAILER_STATUSES, activeExcludes: TRAILER_ACTIVE_EXCLUDE },
     },
     {
         slug: "scheduling",
