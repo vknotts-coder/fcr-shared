@@ -410,9 +410,13 @@ export async function updateUnit(
   // behavior-neutral). A consuming app passes its per-app *_LIVE flag here to turn it on after a CoW drive.
   // Ignored by the trailer engine (already live). `confirmOutOfOrder` is the server half of the #667 confirm
   // popup: an out-of-order (backwards|skip) move returns a `needsConfirm` bounce and writes NOTHING unless this
-  // is true — the client renders the popup and re-submits with it set, so a crafted POST can't slip a silent
-  // out-of-order write. It only ever bites when `reciprocal` is on (the dark engine classifies every move
-  // "none"). Optional + last so existing 5-arg callers are unaffected.
+  // is true — the client renders the popup and re-submits with it set. This is a UX guard against an ACCIDENTAL
+  // silent jump: a well-behaved client's default (flag-absent) submit is bounced for confirmation. It is NOT a
+  // security boundary — the flag is request-supplied, so a malicious client can set it and write the out-of-order
+  // move with no popup (out-of-order moves are intentionally ALLOWED here, just confirmed; genuine server-side
+  // ordering enforcement would derive authorization from the actor/permissions, not a request boolean). It only
+  // ever bites when `reciprocal` is on (the dark engine classifies every move "none"). Optional + last so
+  // existing 5-arg callers are unaffected.
   opts: { reciprocal?: boolean; confirmOutOfOrder?: boolean } = {},
 ): Promise<SaveResult> {
   if (!isUuid(id)) return { ok: false, errors: [{ field: null, message: `Invalid ${spec.unitType} id.` }] };
