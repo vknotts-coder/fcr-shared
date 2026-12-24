@@ -34,6 +34,17 @@ export interface EngineResult {
 }
 /** Pipeline-order classification of a status move (#667 confirm-popup gate). */
 export type TransitionClass = "none" | "normal" | "backwards" | "skip";
+/** The out-of-order status move the confirm-popup gate (#667) surfaces to the client. updateUnit returns this
+ *  (instead of writing) when the reciprocal engine classifies the move as `backwards` or `skip` and the caller
+ *  did NOT pass `confirmOutOfOrder`. The client renders "This looks out of order — set it anyway?"; on confirm
+ *  it re-submits the SAME edit with the flag set, which the server re-checks — so the popup cannot be bypassed
+ *  by a crafted POST into a silent out-of-order write. Only `backwards`/`skip` reach here (never `normal`/`none`). */
+export interface OutOfOrderConfirm {
+    transition: "backwards" | "skip";
+    from: string | null;
+    to: string | null;
+    message: string;
+}
 /** A possible-duplicate unit found by the dedupe guard. */
 export interface DuplicateHit {
     unitType: string;
@@ -155,5 +166,8 @@ export type SaveResult = {
 } | {
     ok: false;
     duplicates: DuplicateHit[];
+} | {
+    ok: false;
+    needsConfirm: OutOfOrderConfirm;
 };
 //# sourceMappingURL=types.d.ts.map

@@ -317,12 +317,58 @@ describe("updateUnit truck — Fix A (#94 review): before-image fetches non-form
   });
   it("a status change into a stage whose milestone date is already stored does NOT re-stamp it (no clobber/data-loss)", async () => {
     const { db, calls } = fakeDb((text) => (text.includes("__guard") ? { rows: [beforeRow] } : { rows: [], rowCount: 1 }));
-    const res = await updateUnit(truckSpec, ID, form({ status: "Repair in Progress" }), { username: "vknotts", name: "Van" }, db, { reciprocal: true });
+    // Approved→Repair in Progress skips Awaiting Parts, so with the engine on it's a #667 skip — authorize it
+    // (confirmOutOfOrder) so this test exercises the no-clobber WRITE path, not the confirm gate (its own block below).
+    const res = await updateUnit(truckSpec, ID, form({ status: "Repair in Progress" }), { username: "vknotts", name: "Van" }, db, { reciprocal: true, confirmOutOfOrder: true });
     expect(res.ok).toBe(true);
     const upd = calls.find((c) => c.text.includes("UPDATE fcr_core.truck"));
     expect(upd).toBeTruthy();
     expect(upd!.text).not.toContain("repair_start_date ="); // the stored SF date is preserved, not overwritten with today
     expect(upd!.text).toContain("status =");
+  });
+});
+
+describe("updateUnit truck — #667 confirm-popup gate (server half)", () => {
+  const ID = "88888888-8888-8888-8888-888888888888";
+  // before status drives the classification: Complete→Estimating is backwards; Estimating→Complete is skip;
+  // Estimating→Awaiting Approval is normal (all per classifyTruckTransition's pure tests above).
+  const beforeAt = (status: string) => ({ id: ID, __guard: "2026-09-16T00:00:00.000Z", status });
+  const run = (beforeStatus: string, to: string, opts: { reciprocal?: boolean; confirmOutOfOrder?: boolean }) => {
+    const { db, calls } = fakeDb((text) => (text.includes("__guard") ? { rows: [beforeAt(beforeStatus)] } : { rows: [], rowCount: 1 }));
+    return updateUnit(truckSpec, ID, form({ status: to }), { username: "vknotts", name: "Van" }, db, opts).then((res) => ({ res, calls }));
+  };
+  const wrote = (calls: { text: string }[]) => calls.some((c) => c.text.includes("UPDATE fcr_core.truck"));
+
+  it("a BACKWARDS move with reciprocal on and no confirm flag BOUNCES (needsConfirm) and writes NOTHING", async () => {
+    const { res, calls } = await run("Complete", "Estimating", { reciprocal: true });
+    expect(res).toMatchObject({ ok: false, needsConfirm: { transition: "backwards", from: "Complete", to: "Estimating" } });
+    expect(wrote(calls)).toBe(false); // the whole point: no silent out-of-order write
+  });
+
+  it("a SKIP move with reciprocal on and no confirm flag BOUNCES and writes nothing", async () => {
+    const { res, calls } = await run("Estimating", "Complete", { reciprocal: true });
+    expect(res).toMatchObject({ ok: false, needsConfirm: { transition: "skip", from: "Estimating", to: "Complete" } });
+    expect(wrote(calls)).toBe(false);
+  });
+
+  it("the SAME backwards move WITH confirmOutOfOrder proceeds — writes the status", async () => {
+    const { res, calls } = await run("Complete", "Estimating", { reciprocal: true, confirmOutOfOrder: true });
+    expect(res.ok).toBe(true);
+    expect(wrote(calls)).toBe(true);
+  });
+
+  it("a NORMAL forward-by-one move does NOT bounce even without the flag — writes with no prompt", async () => {
+    const { res, calls } = await run("Estimating", "Awaiting Approval", { reciprocal: true });
+    expect(res.ok).toBe(true);
+    expect(wrote(calls)).toBe(true);
+  });
+
+  it("DARK (reciprocal OFF): a backwards move does NOT bounce — the gate is inert on an un-flipped app (pre-#667 behavior)", async () => {
+    // Without opts.reciprocal the engine classifies every move "none", so the gate can never fire. This is the
+    // safety contract: a bare repin to this @fcr/core version changes no truck behavior until an app flips its flag.
+    const { res, calls } = await run("Complete", "Estimating", {});
+    expect(res.ok).toBe(true);
+    expect(wrote(calls)).toBe(true);
   });
 });
 

@@ -324,7 +324,11 @@ export function customerHandledArrangement(table, status) {
 export async function updateUnit(spec, id, formData, actor, db, 
 // `reciprocal` gates the truck #667 status↔date engine (default false = pre-#667 behavior, so a repin is
 // behavior-neutral). A consuming app passes its per-app *_LIVE flag here to turn it on after a CoW drive.
-// Ignored by the trailer engine (already live). Optional + last so existing 5-arg callers are unaffected.
+// Ignored by the trailer engine (already live). `confirmOutOfOrder` is the server half of the #667 confirm
+// popup: an out-of-order (backwards|skip) move returns a `needsConfirm` bounce and writes NOTHING unless this
+// is true — the client renders the popup and re-submits with it set, so a crafted POST can't slip a silent
+// out-of-order write. It only ever bites when `reciprocal` is on (the dark engine classifies every move
+// "none"). Optional + last so existing 5-arg callers are unaffected.
 opts = {}) {
     if (!isUuid(id))
         return { ok: false, errors: [{ field: null, message: `Invalid ${spec.unitType} id.` }] };
@@ -349,7 +353,10 @@ opts = {}) {
     const before = found.rows[0];
     const guard = before.__guard;
     delete before.__guard;
-    const { derived } = spec.engine(before, edits, { isNew: false, reciprocal: opts.reciprocal });
+    const { derived, transition, fromStatus, toStatus } = spec.engine(before, edits, {
+        isNew: false,
+        reciprocal: opts.reciprocal,
+    });
     const cols = { ...edits, ...derived };
     // Durable customer-handled marker: if this edit CHANGES the status to a customer-handled value, co-stamp
     // the matching leg arrangement (forward-overwrite-guarded) so the unit stays off dispatch's board even if
@@ -366,6 +373,18 @@ opts = {}) {
     const errors = [...spec.validate(effectiveState, { isNew: false, before }), ...(await checkReferences(spec, edits, before, db))];
     if (errors.length)
         return { ok: false, errors };
+    // #667 confirm-popup gate (server half). An out-of-order move — backwards to an earlier ladder stage, or a
+    // skip forward past intermediate stages — is ALLOWED but must be CONFIRMED (never hard-blocked, never a
+    // silent jump). Bounce with the classification and write NOTHING unless the caller passed confirmOutOfOrder;
+    // the client renders the popup and re-submits the same edit with it set. `transition` is only ever
+    // backwards|skip when the reciprocal engine is on (the dark path classifies every move "none"), so this is
+    // inert on an un-flipped app. Runs AFTER validation (an invalid edit errors first) and before any mutation.
+    if ((transition === "backwards" || transition === "skip") && !opts.confirmOutOfOrder) {
+        return {
+            ok: false,
+            needsConfirm: { transition, from: fromStatus, to: toStatus, message: "This looks out of order — set it anyway?" },
+        };
+    }
     // No-op edit: skip the write, the audit event AND the local_edit_at stamp — otherwise an
     // empty save writes a fieldless event and spuriously triggers the reverse-sync push.
     const changes = diffChanges(before, cols, {
