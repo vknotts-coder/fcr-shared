@@ -44,6 +44,20 @@ export interface EngineResult {
 /** Pipeline-order classification of a status move (#667 confirm-popup gate). */
 export type TransitionClass = "none" | "normal" | "backwards" | "skip";
 
+/** The out-of-order status move the confirm-popup gate (#667) surfaces to the client. updateUnit returns this
+ *  (instead of writing) when the reciprocal engine classifies the move as `backwards` or `skip` and the caller
+ *  did NOT pass `confirmOutOfOrder`. The client renders "This looks out of order — set it anyway?"; on confirm
+ *  it re-submits the SAME edit with the flag set. This bounces a well-behaved client's ACCIDENTAL (default,
+ *  flag-absent) submit for confirmation — a UX guard, NOT a security boundary: the flag is request-supplied, so a
+ *  malicious client can set it directly. Out-of-order moves are intentionally ALLOWED (just confirmed), not
+ *  authorization-gated. Only `backwards`/`skip` reach here (never `normal`/`none`). */
+export interface OutOfOrderConfirm {
+  transition: "backwards" | "skip";
+  from: string | null;
+  to: string | null;
+  message: string;
+}
+
 /** A possible-duplicate unit found by the dedupe guard. */
 export interface DuplicateHit {
   unitType: string;
@@ -151,4 +165,5 @@ export interface IntakeSpec {
 export type SaveResult =
   | { ok: true; id: string; emails: string[] }
   | { ok: false; errors: ValidationError[] }
-  | { ok: false; duplicates: DuplicateHit[] };
+  | { ok: false; duplicates: DuplicateHit[] }
+  | { ok: false; needsConfirm: OutOfOrderConfirm };

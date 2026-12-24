@@ -50,5 +50,6 @@ export declare function customerHandledArrangement(table: string, status: string
  */
 export declare function updateUnit(spec: IntakeSpec, id: string, formData: FormData, actor: Actor, db: Queryable, opts?: {
     reciprocal?: boolean;
+    confirmOutOfOrder?: boolean;
 }): Promise<SaveResult>;
 //# sourceMappingURL=pipeline.d.ts.map
