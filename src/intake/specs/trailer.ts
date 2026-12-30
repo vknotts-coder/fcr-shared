@@ -350,6 +350,22 @@ export function applyTrailerStatusEngine(
 // already in repair/delivered BACK to Parts Received, nor un-scrap one. Returns a parent patch; the caller
 // (fcr-trailers parts writer) applies it as a bare, non-dirty-marking UPDATE behind PARTS_ROLLUP_LIVE — a shadow
 // write that never reverse-syncs, exactly like the truck rollup. Pure + synchronous (no DB).
+// Statuses a parts rollup must NEVER auto-advance a trailer OUT of. The rollup is a no-user-action shadow
+// write, so it must not silently release a hold. Hold / Do Not Repair rank ABOVE Parts Received (the rank
+// gate already blocks them), but LEGAL HOLD ranks BELOW it — so name all three explicitly. A human can still
+// move a held trailer by an explicit status edit; the rollup just won't do it for them.
+const ROLLUP_HOLD_STATUSES = new Set(["LEGAL HOLD", "Hold", "Do Not Repair"]);
+
+// A slot ETA may arrive as a coerced "YYYY-MM-DD" string (form edit-state) OR as a JS Date — a `date` column
+// read back from the DB is Neon-hydrated to a Date ([[fcr-neon-date-hydration]]), which happens for every
+// NOT-just-edited slot on the edit path (childAfter = { ...before, ...edits }). Normalize both to YYYY-MM-DD
+// so the lexical max sees every slot; anything else → null.
+function etaToYmd(v: unknown): string | null {
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString().slice(0, 10);
+  if (typeof v === "string" && v.length > 0) return v.slice(0, 10);
+  return null;
+}
+
 export function computeTrailerPartsRollup(
   before: Record<string, unknown>,
   childAfter: Record<string, unknown>,
@@ -361,10 +377,12 @@ export function computeTrailerPartsRollup(
   // LATEST ETA across all six slots. YYYY-MM-DD sorts lexically == chronologically, so a string max is correct.
   let latestEta: string | null = null;
   for (let n = 1; n <= 6; n++) {
-    const v = childAfter[`eta_part_${n}`];
-    if (typeof v === "string" && v.length > 0 && (latestEta === null || v > latestEta)) latestEta = v;
+    const v = etaToYmd(childAfter[`eta_part_${n}`]);
+    if (v !== null && (latestEta === null || v > latestEta)) latestEta = v;
   }
-  patch.parts_eta_date_stamped = latestEta; // faithful: SF writes frmLatestPartsETA even when it is null
+  // Only STAMP when there is a computed latest ETA. parts_eta_date_stamped is a user-editable trailer field
+  // (not a read-only SF formula), so a parts edit with no slot ETAs must NOT wipe an operator's hand-typed value.
+  if (latestEta !== null) patch.parts_eta_date_stamped = latestEta;
 
   const allReceived = childAfter.all_parts_received === true;
   patch.parts_available = allReceived ? "Yes" : "No";
@@ -372,7 +390,8 @@ export function computeTrailerPartsRollup(
   if (allReceived) {
     const from = before.status;
     const target = "Parts Received";
-    const canAdvance = !IRREVERSIBLE_STATUSES.has(String(from)) && rank(target) > rank(from);
+    const canAdvance =
+      !IRREVERSIBLE_STATUSES.has(String(from)) && !ROLLUP_HOLD_STATUSES.has(String(from)) && rank(target) > rank(from);
     if (canAdvance) {
       // Let the status engine compute the move so we inherit STATUS_TO_DATE stamping (status, status_date,
       // all_parts_received_date_stamped) exactly as a manual move to Parts Received would.
