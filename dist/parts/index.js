@@ -24,6 +24,7 @@ import { randomUUID } from "node:crypto";
 import { commitWithEvent, diffChanges } from "../events/index.js";
 import { TRUCK_PART_EDITABLE_COLUMNS, TRUCK_PART_DATE_COLS, parseTruckParts, isEmptyTruckPartRecord, validateTruckPartLengths, } from "./fields.js";
 import { computeTruckRollupOnCreate, computeTruckRollupOnEdit, hasRollupWrite, } from "./rollup.js";
+import { tzToday } from "../catalog/fields.js";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function isUuid(v) {
     return UUID_RE.test(v);
@@ -46,10 +47,10 @@ async function applyTruckParentRollup(db, truckId, patch) {
     const setClause = keys.map((k, i) => `${k} = $${i + 1}`).join(", ");
     await db.query(`UPDATE fcr_core.truck SET ${setClause} WHERE id = $${keys.length + 1} AND deleted_at IS NULL`, [...keys.map((k) => patch[k]), truckId]);
 }
-/** Read the business "today" (America/Chicago, YYYY-MM-DD) for the create-path awaiting-parts stamp — computed
- *  in SQL so it matches the timezone the rest of the platform's date stamping uses. */
+/** Read the business "today" (America/Chicago, YYYY-MM-DD) for the create-path awaiting-parts stamp — built
+ *  from the shared `tzToday` snippet so a timezone-basis change stays a single edit (catalog/fields.ts). */
 async function chicagoToday(db) {
-    const { rows } = await db.query(`SELECT (timezone('America/Chicago', now()))::date::text AS today`);
+    const { rows } = await db.query(`SELECT (${tzToday})::text AS today`);
     return rows[0].today;
 }
 /** Load the parent truck's id + sf_id. Null when it doesn't exist / is soft-deleted. `truckId` is the
@@ -117,11 +118,20 @@ export async function createTruckBackorderPart(db, truckId, formData, actor, opt
     // always true here. Kept as a guard against a future gated-INSERT variant; it cannot fire today.
     if (!changed)
         return { ok: false, errors: [{ field: null, message: "Could not create the parts record. Try again." }] };
-    // W3 rollup (dark): stamp the parent truck's parts fields exactly as the SF create flow did. Runs only when
-    // the app lit PARTS_ROLLUP_LIVE; the child row is already committed, so this is a derived shadow write.
+    // W3 rollup (dark): stamp the parent truck's parts fields exactly as the SF create flow did. BEST-EFFORT by
+    // design — the child row is already committed through the chokepoint above, and this derived shadow write runs
+    // as a separate statement (commitWithEvent builds its own single-statement CTE, so a true same-transaction
+    // write isn't available on the injected Queryable). A failure must NOT turn a committed create into a caller
+    // error, which a naive retry would DUPLICATE (the INSERT has no idempotency key); the next create/edit on this
+    // truck re-stamps the parent. Runs only when the app lit PARTS_ROLLUP_LIVE.
     if (opts.rollup) {
-        const today = await chicagoToday(db);
-        await applyTruckParentRollup(db, truck.id, computeTruckRollupOnCreate(edits.estimated_arrival_date, today));
+        try {
+            const today = await chicagoToday(db);
+            await applyTruckParentRollup(db, truck.id, computeTruckRollupOnCreate(edits.estimated_arrival_date, today));
+        }
+        catch {
+            /* swallow: the create already succeeded; a failed shadow rollup self-heals on the next parts write */
+        }
     }
     return { ok: true, id };
 }
@@ -207,8 +217,15 @@ export async function updateTruckBackorderPart(db, partId, truckId, formData, ac
     // W3 rollup (dark): mirror the SF edit flow — roll a changed+non-null ETA / all-parts-received date up to the
     // parent truck. Only the fields that moved are stamped (awaiting-date + alert text are create-only in SF).
     // `changes` IsChanged ⇔ the field is in dirtyCols; `{ ...before, ...cols }` is the post-edit child row.
+    // BEST-EFFORT, same rationale as the create path: the child edit already committed; a failed shadow rollup
+    // must not surface as an edit error, and the next parts write re-stamps the parent.
     if (opts.rollup) {
-        await applyTruckParentRollup(db, truck.id, computeTruckRollupOnEdit(dirtyCols, { ...before, ...cols }));
+        try {
+            await applyTruckParentRollup(db, truck.id, computeTruckRollupOnEdit(dirtyCols, { ...before, ...cols }));
+        }
+        catch {
+            /* swallow: the edit already succeeded; a failed shadow rollup self-heals on the next parts write */
+        }
     }
     return { ok: true, id: partId };
 }

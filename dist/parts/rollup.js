@@ -26,7 +26,7 @@
 // truck — it does NOT touch dispatch_dirty_cols / local_edit_at, so it never reverse-syncs; and while
 // DISPATCH_PUSH_LIVE is on, SF's own flow re-stamps + forward-sync overwrites it (so ON is effect-equivalent to
 // OFF until SF-off, when forward-sync stops and the app value persists). Gated OFF by default (PARTS_ROLLUP_LIVE).
-/** The constant alert text the SF create flow writes verbatim into Backorder_Text_for_Email_Alert__c (26 chars;
+/** The constant alert text the SF create flow writes verbatim into Backorder_Text_for_Email_Alert__c (24 chars;
  *  the column is varchar(60)). The in-app alert engine reads this field, so the string must match byte-for-byte. */
 export const TRUCK_BACKORDER_ALERT_TEXT = "***Parts on Backorder***";
 function asDateOrNull(v) {
