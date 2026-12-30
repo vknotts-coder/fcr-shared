@@ -19,6 +19,17 @@ describe("#86 S2 cross-app note columns are writable form fields", () => {
     for (const col of ["status_notes", "dispatch_notes", "invoice_notes"]) expect(c.has(col)).toBe(true);
   });
 
+  it("status_notes + delivery_notes are writable on BOTH specs (truck/trailer notes parity, 2026-12-30)", () => {
+    // New app-owned columns added for fleet-wide editable Status/Delivery notes (Billy/collision request):
+    // truck gained status_notes, trailer gained delivery_notes. Both must be writable form fields so the shared
+    // updateUnit path persists them; a dist rebuild / spec edit must not quietly drop either.
+    for (const spec of [truckSpec, trailerSpec]) {
+      const c = cols(spec);
+      expect(c.has("status_notes")).toBe(true);
+      expect(c.has("delivery_notes")).toBe(true);
+    }
+  });
+
   it("the new note fields stay OUT of estimating's {estimate,finalized} edit gate (no fleet UI change)", () => {
     const gated = new Set(["estimate", "finalized"]);
     const sectionOf = (spec: { formFields: { column: string; section: string }[] }, col: string) =>

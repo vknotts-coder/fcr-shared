@@ -136,6 +136,11 @@ export const TRUCK_FORM_FIELDS: FormField[] = [
   // OUTSIDE estimating's {estimate,finalized} edit gate (estimate-cols.ts), so no other app's form changes.
   { column: "invoice_notes", label: "Invoice Notes", section: "invoice", input: "textarea" },
   { column: "dispatch_notes", label: "Dispatch Notes", section: "information", input: "textarea" },
+  // Status notes — free-text status narrative, for truck/trailer parity (trailers already had status_notes;
+  // Billy/collision request, 2026-12-30). NEW app-owned fcr_core.truck column; deliberately NOT in the dispatch
+  // truck reverse-sync set, so it stays app-only (no SF counterpart) — the right side of the SF cutover. Writable
+  // here so the one shared updateUnit path can set it across every app's edit form.
+  { column: "status_notes", label: "Status Notes", section: "information", input: "textarea" },
   { column: "rework", label: "Rework?", section: "rework", input: "select", options: ["", ...YES_NO] },
   { column: "rework_notes", label: "Rework Notes", section: "rework", input: "textarea" },
 
