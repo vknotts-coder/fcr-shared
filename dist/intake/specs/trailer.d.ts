@@ -7,7 +7,7 @@ export declare function applyTrailerStatusEngine(before: Record<string, unknown>
     isNew?: boolean;
     today?: string;
 }): EngineResult;
-export declare function computeTrailerPartsRollup(before: Record<string, unknown>, childAfter: Record<string, unknown>, opts?: {
+export declare function computeTrailerPartsRollup(before: Record<string, unknown>, childRecords: Record<string, unknown>[], opts?: {
     today?: string;
 }): Record<string, unknown>;
 export declare function validateTrailer(state: Record<string, unknown>, opts?: {
