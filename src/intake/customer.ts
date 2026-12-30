@@ -45,12 +45,19 @@ export async function buildCustomerInsert(input: CustomerInput, actor: Actor, op
   // localLinkage is on, stamp the row's own uuid as its sf_id so the sf_id-keyed joins keep matching
   // for records created in-app after cutover. OFF (default) = pre-severance behavior (sf_id NULL,
   // reverse-sync mints the real SF Id). Existing rows are never touched.
-  // ⚠ CUTOVER INTERLOCK (consumers): a consuming app MUST NOT enable localLinkage while fcr-dispatch's
-  // reverse-CREATE sync is still live (DISPATCH_PUSH_LIVE=1). That cron selects rows to push WHERE
-  // sf_id IS NULL, so a uuid stamped here makes a freshly-created row look already-synced → it is
-  // silently never pushed to Salesforce (permanent core/SF divergence), and its uuid could be handed
-  // to the SF API as a bogus parent Id. Enable localLinkage ONLY once reverse-create sync is
-  // permanently off (SF severance) — derive both from one severance kill-switch at the app layer.
+  // ⚠ CUTOVER INTERLOCK (consumers): a non-NULL sf_id is a platform-wide PROXY for "this row is synced
+  // to Salesforce ⇒ run SF against this id". Stamping a uuid here flips EVERY sf_id-presence guard, so a
+  // consuming app MUST NOT enable localLinkage while ANY live-SF path keyed on sf_id presence is still
+  // wired. Known consumers of the proxy, all of which must be off/severed first:
+  //   (a) fcr-dispatch reverse-CREATE push cron (WHERE sf_id IS NULL, gated by DISPATCH_PUSH_LIVE) — a
+  //       uuid makes a new row look already-synced → silently never pushed (permanent core/SF divergence);
+  //   (b) @fcr/core records/purge.ts purgeDue (item.sfId ? sfDelete/shouldWithhold : skip-SF) — a uuid
+  //       makes purge run SF withhold-probes + the irreversible sfDelete against a non-existent SF Id;
+  //   (c) @fcr/core records/contact-delete.ts (listCustomerContacts `sf_id IS NOT NULL` = "synced ⇒
+  //       deletable" + reassign's saveRecordEdit reverse-sync, a SYNCHRONOUS path NOT gated by
+  //       DISPATCH_PUSH_LIVE) — a brand-new in-app contact's uuid handed to the SF reassign/delete API.
+  // Enable localLinkage ONLY once ALL of (a)-(c) are off at SF severance — derive localLinkage and the
+  // SF write/read-probe paths from ONE severance kill-switch at the app layer, verified before cutover.
   if (opts.localLinkage) cols.sf_id = id;
   const changes = diffChanges({}, cols, { numericCols: new Set(), dateCols: new Set(), exclude: new Set(["id", "sf_id", "created_by", "updated_by"]) });
   const keys = Object.keys(cols);
