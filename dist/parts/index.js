@@ -23,6 +23,7 @@
 import { randomUUID } from "node:crypto";
 import { commitWithEvent, diffChanges } from "../events/index.js";
 import { TRUCK_PART_EDITABLE_COLUMNS, TRUCK_PART_DATE_COLS, parseTruckParts, isEmptyTruckPartRecord, validateTruckPartLengths, } from "./fields.js";
+import { computeTruckRollupOnCreate, computeTruckRollupOnEdit, hasRollupWrite, } from "./rollup.js";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function isUuid(v) {
     return UUID_RE.test(v);
@@ -31,6 +32,26 @@ function isUuid(v) {
 // of dispatch_dirty_cols) so a re-save or the create INSERT's own id/link emits no phantom field change and
 // never tries to reverse-sync an identity column. sf_name is SF-assigned (left null on create), never edited.
 const DIFF_EXCLUDE = new Set(["id", "unit_number", "sf_name", "created_by", "updated_by"]);
+/**
+ * Apply the computed parent-truck rollup patch as a BARE UPDATE — deliberately NOT through commitWithEvent and
+ * deliberately NOT touching dispatch_dirty_cols / local_edit_at / updated_at. These parent columns are
+ * reverse-sync targets; stamping the bookkeeping would push them to Salesforce, which must not happen while the
+ * sync is live (the whole point of the dark/shadow design). No event row either: the values are derived from the
+ * child's own audited edit, not an independent human action. A no-op patch writes nothing.
+ */
+async function applyTruckParentRollup(db, truckId, patch) {
+    if (!hasRollupWrite(patch))
+        return;
+    const keys = Object.keys(patch);
+    const setClause = keys.map((k, i) => `${k} = $${i + 1}`).join(", ");
+    await db.query(`UPDATE fcr_core.truck SET ${setClause} WHERE id = $${keys.length + 1} AND deleted_at IS NULL`, [...keys.map((k) => patch[k]), truckId]);
+}
+/** Read the business "today" (America/Chicago, YYYY-MM-DD) for the create-path awaiting-parts stamp — computed
+ *  in SQL so it matches the timezone the rest of the platform's date stamping uses. */
+async function chicagoToday(db) {
+    const { rows } = await db.query(`SELECT (timezone('America/Chicago', now()))::date::text AS today`);
+    return rows[0].today;
+}
 /** Load the parent truck's id + sf_id. Null when it doesn't exist / is soft-deleted. `truckId` is the
  *  fcr_core uuid. */
 async function loadTruck(db, truckId) {
@@ -48,7 +69,7 @@ async function loadTruck(db, truckId) {
  * SF create needs the parent's real Id). sf_name is left NULL for SF to assign (the truck parts object Name is
  * SF-owned); the forward sync backfills it after the record exists in SF.
  */
-export async function createTruckBackorderPart(db, truckId, formData, actor) {
+export async function createTruckBackorderPart(db, truckId, formData, actor, opts = {}) {
     const truck = await loadTruck(db, truckId);
     if (!truck)
         return { ok: false, errors: [{ field: null, message: "Truck not found." }] };
@@ -96,6 +117,12 @@ export async function createTruckBackorderPart(db, truckId, formData, actor) {
     // always true here. Kept as a guard against a future gated-INSERT variant; it cannot fire today.
     if (!changed)
         return { ok: false, errors: [{ field: null, message: "Could not create the parts record. Try again." }] };
+    // W3 rollup (dark): stamp the parent truck's parts fields exactly as the SF create flow did. Runs only when
+    // the app lit PARTS_ROLLUP_LIVE; the child row is already committed, so this is a derived shadow write.
+    if (opts.rollup) {
+        const today = await chicagoToday(db);
+        await applyTruckParentRollup(db, truck.id, computeTruckRollupOnCreate(edits.estimated_arrival_date, today));
+    }
     return { ok: true, id };
 }
 /** Read a part's before-image, confirming it belongs to `truckSfId` (unit_number = sf_id) so a part can't be
@@ -122,7 +149,7 @@ async function loadPartForTruck(db, partId, truckSfId) {
  * fcr-dispatch's unionDirtyColsSql exactly (append + dedupe); kept inline because @fcr/core/events doesn't
  * export it and the two repos don't share lib code.
  */
-export async function updateTruckBackorderPart(db, partId, truckId, formData, actor) {
+export async function updateTruckBackorderPart(db, partId, truckId, formData, actor, opts = {}) {
     if (!isUuid(partId))
         return { ok: false, errors: [{ field: null, message: "Invalid parts record id." }] };
     const truck = await loadTruck(db, truckId);
@@ -177,5 +204,13 @@ export async function updateTruckBackorderPart(db, partId, truckId, formData, ac
     if (!changed) {
         return { ok: false, errors: [{ field: null, message: "This parts record was changed by someone else — reload and try again." }] };
     }
+    // W3 rollup (dark): mirror the SF edit flow — roll a changed+non-null ETA / all-parts-received date up to the
+    // parent truck. Only the fields that moved are stamped (awaiting-date + alert text are create-only in SF).
+    // `changes` IsChanged ⇔ the field is in dirtyCols; `{ ...before, ...cols }` is the post-edit child row.
+    if (opts.rollup) {
+        await applyTruckParentRollup(db, truck.id, computeTruckRollupOnEdit(dirtyCols, { ...before, ...cols }));
+    }
     return { ok: true, id: partId };
 }
+// Re-export the W3 rollup public surface so consumers/tests have one entry point (@fcr/core/parts).
+export { TRUCK_BACKORDER_ALERT_TEXT, computeTruckRollupOnCreate, computeTruckRollupOnEdit, } from "./rollup.js";

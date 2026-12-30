@@ -3,6 +3,14 @@ export interface TruckPartActor {
     username: string;
     name: string;
 }
+/**
+ * Write-path options. `rollup` gates the W3 child→parent parts rollup (SF-decommission cutover): default
+ * false = byte-identical to the pre-W3 behavior (Salesforce still owns the parent fields). The app wires this
+ * to its own dark `PARTS_ROLLUP_LIVE` flag and flips it only at SF-off. See ./rollup.ts for the semantics.
+ */
+export interface TruckPartWriteOptions {
+    rollup?: boolean;
+}
 export type TruckPartValidationError = {
     field: string | null;
     message: string;
@@ -21,7 +29,7 @@ export type TruckPartSaveResult = {
  * SF create needs the parent's real Id). sf_name is left NULL for SF to assign (the truck parts object Name is
  * SF-owned); the forward sync backfills it after the record exists in SF.
  */
-export declare function createTruckBackorderPart(db: Queryable, truckId: string, formData: FormData, actor: TruckPartActor): Promise<TruckPartSaveResult>;
+export declare function createTruckBackorderPart(db: Queryable, truckId: string, formData: FormData, actor: TruckPartActor, opts?: TruckPartWriteOptions): Promise<TruckPartSaveResult>;
 /**
  * Edit a back-order-parts record. Reads the before-image (scoped to the parent truck — IDOR guard), diffs the
  * business columns, and writes row + audit event atomically with an optimistic-concurrency guard on the
@@ -31,5 +39,7 @@ export declare function createTruckBackorderPart(db: Queryable, truckId: string,
  * fcr-dispatch's unionDirtyColsSql exactly (append + dedupe); kept inline because @fcr/core/events doesn't
  * export it and the two repos don't share lib code.
  */
-export declare function updateTruckBackorderPart(db: Queryable, partId: string, truckId: string, formData: FormData, actor: TruckPartActor): Promise<TruckPartSaveResult>;
+export declare function updateTruckBackorderPart(db: Queryable, partId: string, truckId: string, formData: FormData, actor: TruckPartActor, opts?: TruckPartWriteOptions): Promise<TruckPartSaveResult>;
+export { TRUCK_BACKORDER_ALERT_TEXT, computeTruckRollupOnCreate, computeTruckRollupOnEdit, } from "./rollup.js";
+export type { TruckParentRollupPatch } from "./rollup.js";
 //# sourceMappingURL=index.d.ts.map
