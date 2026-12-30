@@ -335,6 +335,60 @@ export function applyTrailerStatusEngine(
   return { derived, statusChanged: !!derived.status, fromStatus, toStatus: toStatus ?? null, emails };
 }
 
+// ── W3 trailer parts child→parent ROLLUP (SF-decommission cutover) ─────────────────────────────
+// Ports FCR_Collision_Trailer_Parts' PARENT effects (extracted live 2026-12-30) so they keep running after
+// SF-off. UNLIKE the truck rollup (per-event last-write), the trailer flow AGGREGATES across the one record's
+// six flat part slots. Parent-only this slice (Van 2026-12-30): the child per-part received-date auto-stamp +
+// all_parts_received auto-set are OUT of scope (those stay user-entered). Parent effects reproduced:
+//   • parts_eta_date_stamped = the LATEST eta across all six slots (SF's frmLatestPartsETA — ported with its
+//     bug FIXED per Van: SF MAXed eta_part_5 twice and omitted eta_part_6; we MAX all six. Null when none).
+//   • parts_available = 'No' while outstanding, 'Yes' once all received.
+//   • all received (the record's all_parts_received flag) → move the parent to 'Parts Received' + stamp
+//     all_parts_received_date_stamped = today (the Scheduling-queue signal) + parts_available = 'Yes'.
+// The status move is computed through applyTrailerStatusEngine (so it inherits the ladder's stamping) but GATED
+// forward-only + never out of an irreversible terminal (Scrap) — a parts edit must never pull a trailer that is
+// already in repair/delivered BACK to Parts Received, nor un-scrap one. Returns a parent patch; the caller
+// (fcr-trailers parts writer) applies it as a bare, non-dirty-marking UPDATE behind PARTS_ROLLUP_LIVE — a shadow
+// write that never reverse-syncs, exactly like the truck rollup. Pure + synchronous (no DB).
+export function computeTrailerPartsRollup(
+  before: Record<string, unknown>,
+  childAfter: Record<string, unknown>,
+  opts: { today?: string } = {},
+): Record<string, unknown> {
+  const todayStr = opts.today ?? today();
+  const patch: Record<string, unknown> = {};
+
+  // LATEST ETA across all six slots. YYYY-MM-DD sorts lexically == chronologically, so a string max is correct.
+  let latestEta: string | null = null;
+  for (let n = 1; n <= 6; n++) {
+    const v = childAfter[`eta_part_${n}`];
+    if (typeof v === "string" && v.length > 0 && (latestEta === null || v > latestEta)) latestEta = v;
+  }
+  patch.parts_eta_date_stamped = latestEta; // faithful: SF writes frmLatestPartsETA even when it is null
+
+  const allReceived = childAfter.all_parts_received === true;
+  patch.parts_available = allReceived ? "Yes" : "No";
+
+  if (allReceived) {
+    const from = before.status;
+    const target = "Parts Received";
+    const canAdvance = !IRREVERSIBLE_STATUSES.has(String(from)) && rank(target) > rank(from);
+    if (canAdvance) {
+      // Let the status engine compute the move so we inherit STATUS_TO_DATE stamping (status, status_date,
+      // all_parts_received_date_stamped) exactly as a manual move to Parts Received would.
+      const eng = applyTrailerStatusEngine(before, { status: target }, { today: todayStr });
+      for (const k of ["status", "status_date", "all_parts_received_date_stamped"] as const) {
+        if (k in eng.derived) patch[k] = eng.derived[k];
+      }
+    } else if (isBlank(before.all_parts_received_date_stamped)) {
+      // Already at/past Parts Received (or in a terminal): don't touch status, but still record the
+      // all-parts-received date if it was never stamped — the Scheduling queue keys off it.
+      patch.all_parts_received_date_stamped = todayStr;
+    }
+  }
+  return patch;
+}
+
 function applyCompletionAndRework(
   derived: Record<string, unknown>,
   edits: Record<string, unknown>,
