@@ -316,6 +316,83 @@ export function applyTrailerStatusEngine(before, edits, opts = {}) {
     const toStatus = derived.status ?? fromStatus;
     return { derived, statusChanged: !!derived.status, fromStatus, toStatus: toStatus ?? null, emails };
 }
+// ── W3 trailer parts child→parent ROLLUP (SF-decommission cutover) ─────────────────────────────
+// Ports FCR_Collision_Trailer_Parts' PARENT effects (extracted live 2026-12-30) so they keep running after
+// SF-off. UNLIKE the truck rollup (per-event last-write), the trailer flow AGGREGATES across the one record's
+// six flat part slots. Parent-only this slice (Van 2026-12-30): the child per-part received-date auto-stamp +
+// all_parts_received auto-set are OUT of scope (those stay user-entered). Parent effects reproduced:
+//   • parts_eta_date_stamped = the LATEST eta across all six slots (SF's frmLatestPartsETA — ported with its
+//     bug FIXED per Van: SF MAXed eta_part_5 twice and omitted eta_part_6; we MAX all six. Null when none).
+//   • parts_available = 'No' while outstanding, 'Yes' once all received.
+//   • all received (the record's all_parts_received flag) → move the parent to 'Parts Received' + stamp
+//     all_parts_received_date_stamped = today (the Scheduling-queue signal) + parts_available = 'Yes'.
+// The status move is computed through applyTrailerStatusEngine (so it inherits the ladder's stamping) but GATED
+// forward-only + never out of an irreversible terminal (Scrap) — a parts edit must never pull a trailer that is
+// already in repair/delivered BACK to Parts Received, nor un-scrap one. Returns a parent patch; the caller
+// (fcr-trailers parts writer) applies it as a bare, non-dirty-marking UPDATE behind PARTS_ROLLUP_LIVE — a shadow
+// write that never reverse-syncs, exactly like the truck rollup. Pure + synchronous (no DB).
+// Statuses a parts rollup must NEVER auto-advance a trailer OUT of. The rollup is a no-user-action shadow
+// write, so it must not silently release a hold. Hold / Do Not Repair rank ABOVE Parts Received (the rank
+// gate already blocks them), but LEGAL HOLD ranks BELOW it — so name all three explicitly. A human can still
+// move a held trailer by an explicit status edit; the rollup just won't do it for them.
+const ROLLUP_HOLD_STATUSES = new Set(["LEGAL HOLD", "Hold", "Do Not Repair"]);
+// A slot ETA may arrive as a coerced "YYYY-MM-DD" string (form edit-state) OR as a JS Date — a `date` column
+// read back from the DB is Neon-hydrated to a Date ([[fcr-neon-date-hydration]]), which happens for every
+// NOT-just-edited slot on the edit path (childAfter = { ...before, ...edits }). Normalize both to YYYY-MM-DD
+// so the lexical max sees every slot; anything else → null.
+function etaToYmd(v) {
+    if (v instanceof Date) {
+        if (Number.isNaN(v.getTime()))
+            return null;
+        // pg hydrates a bare `date` column to LOCAL-midnight, so the LOCAL Y/M/D is the true calendar date.
+        // toISOString() would read it in UTC and go off-by-one east of UTC ([[fcr-neon-date-hydration]]).
+        const y = v.getFullYear();
+        const m = String(v.getMonth() + 1).padStart(2, "0");
+        const d = String(v.getDate()).padStart(2, "0");
+        return `${y}-${m}-${d}`;
+    }
+    if (typeof v === "string" && v.length > 0)
+        return v.slice(0, 10);
+    return null;
+}
+export function computeTrailerPartsRollup(before, childAfter, opts = {}) {
+    const todayStr = opts.today ?? today();
+    const patch = {};
+    // LATEST ETA across all six slots. YYYY-MM-DD sorts lexically == chronologically, so a string max is correct.
+    let latestEta = null;
+    for (let n = 1; n <= 6; n++) {
+        const v = etaToYmd(childAfter[`eta_part_${n}`]);
+        if (v !== null && (latestEta === null || v > latestEta))
+            latestEta = v;
+    }
+    // Only STAMP when there is a computed latest ETA. parts_eta_date_stamped is a user-editable trailer field
+    // (not a read-only SF formula), so a parts edit with no slot ETAs must NOT wipe an operator's hand-typed value.
+    if (latestEta !== null)
+        patch.parts_eta_date_stamped = latestEta;
+    const allReceived = childAfter.all_parts_received === true;
+    patch.parts_available = allReceived ? "Yes" : "No";
+    if (allReceived) {
+        const from = before.status;
+        const target = "Parts Received";
+        const canAdvance = !IRREVERSIBLE_STATUSES.has(String(from)) && !ROLLUP_HOLD_STATUSES.has(String(from)) && rank(target) > rank(from);
+        if (canAdvance) {
+            // Let the status engine compute the move so we inherit STATUS_TO_DATE stamping (status, status_date,
+            // all_parts_received_date_stamped) exactly as a manual move to Parts Received would.
+            const eng = applyTrailerStatusEngine(before, { status: target }, { today: todayStr });
+            for (const k of ["status", "status_date", "all_parts_received_date_stamped"]) {
+                if (k in eng.derived)
+                    patch[k] = eng.derived[k];
+            }
+        }
+        else if (!ROLLUP_HOLD_STATUSES.has(String(from)) && isBlank(before.all_parts_received_date_stamped)) {
+            // Already at/past Parts Received (or an irreversible terminal): don't touch status, but still record the
+            // all-parts-received date if it was never stamped — the Scheduling queue keys off it. NOT for a frozen
+            // hold: a held trailer must stay fully inert — no status move AND no "ready to schedule" date signal.
+            patch.all_parts_received_date_stamped = todayStr;
+        }
+    }
+    return patch;
+}
 function applyCompletionAndRework(derived, edits, eff, before, today, isNew) {
     // Rework coupling — bidirectional + auto-date (SCOPE §924, Van 2026-09-16). The rework checkbox
     // and the REWORK status always agree, and turning rework on is TERMINAL: it overrides the
