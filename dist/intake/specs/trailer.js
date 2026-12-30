@@ -112,6 +112,12 @@ export const TRAILER_FORM_FIELDS = [
     { column: "delivery_driver", label: "Delivery Driver", section: "outgoing_transport", input: "select", options: ["", CUSTOMER_PICKUP] },
     { column: "outgoing_mileage", label: "Outgoing Mileage", section: "outgoing_transport", input: "number" },
     { column: "swap_info_delivery", label: "Swap Info (Delivery)", section: "outgoing_transport", input: "textarea" },
+    // Delivery notes — free-text delivery/pickup event narrative the sales + ops teams record on a trailer
+    // (Billy/collision request, 2026-12-30). NEW app-owned fcr_core.trailer column (trucks already had
+    // delivery_notes); deliberately NOT in the dispatch trailer reverse-sync set, so it stays app-only and never
+    // tries to write a non-existent SF field — the right side of the SF cutover. Writable here so the one shared
+    // updateUnit path can set it across every app's edit form.
+    { column: "delivery_notes", label: "Delivery Notes", section: "outgoing_transport", input: "textarea" },
     // Invoice
     { column: "invoice_1", label: "Invoice #", section: "invoice", input: "text" },
     { column: "invoice_2", label: "Invoice #2", section: "invoice", input: "text" },
