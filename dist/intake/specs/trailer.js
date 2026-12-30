@@ -341,8 +341,16 @@ const ROLLUP_HOLD_STATUSES = new Set(["LEGAL HOLD", "Hold", "Do Not Repair"]);
 // NOT-just-edited slot on the edit path (childAfter = { ...before, ...edits }). Normalize both to YYYY-MM-DD
 // so the lexical max sees every slot; anything else → null.
 function etaToYmd(v) {
-    if (v instanceof Date)
-        return Number.isNaN(v.getTime()) ? null : v.toISOString().slice(0, 10);
+    if (v instanceof Date) {
+        if (Number.isNaN(v.getTime()))
+            return null;
+        // pg hydrates a bare `date` column to LOCAL-midnight, so the LOCAL Y/M/D is the true calendar date.
+        // toISOString() would read it in UTC and go off-by-one east of UTC ([[fcr-neon-date-hydration]]).
+        const y = v.getFullYear();
+        const m = String(v.getMonth() + 1).padStart(2, "0");
+        const d = String(v.getDate()).padStart(2, "0");
+        return `${y}-${m}-${d}`;
+    }
     if (typeof v === "string" && v.length > 0)
         return v.slice(0, 10);
     return null;
@@ -376,9 +384,10 @@ export function computeTrailerPartsRollup(before, childAfter, opts = {}) {
                     patch[k] = eng.derived[k];
             }
         }
-        else if (isBlank(before.all_parts_received_date_stamped)) {
-            // Already at/past Parts Received (or in a terminal): don't touch status, but still record the
-            // all-parts-received date if it was never stamped — the Scheduling queue keys off it.
+        else if (!ROLLUP_HOLD_STATUSES.has(String(from)) && isBlank(before.all_parts_received_date_stamped)) {
+            // Already at/past Parts Received (or an irreversible terminal): don't touch status, but still record the
+            // all-parts-received date if it was never stamped — the Scheduling queue keys off it. NOT for a frozen
+            // hold: a held trailer must stay fully inert — no status move AND no "ready to schedule" date signal.
             patch.all_parts_received_date_stamped = todayStr;
         }
     }

@@ -23,11 +23,12 @@ describe("computeTrailerPartsRollup — parent effects of FCR_Collision_Trailer_
   it("a Date-valued slot ETA (Neon-hydrated on the edit path) is counted in the max, not skipped", () => {
     const p = computeTrailerPartsRollup(
       { status: "Awaiting Parts" },
-      // edit path: non-edited slot comes back from the DB as a JS Date; the just-edited slot is a string
-      child({ eta_part_1: new Date("2026-12-05T00:00:00Z"), eta_part_2: "2026-11-01" }),
+      // edit path: non-edited slot comes back from the DB as a LOCAL-midnight JS Date (pg date hydration);
+      // the just-edited slot is a string. new Date(y, m, d) is local-midnight, matching pg.
+      child({ eta_part_1: new Date(2026, 11, 5), eta_part_2: "2026-11-01" }),
       { today: TODAY },
     );
-    expect(p.parts_eta_date_stamped).toBe("2026-12-05"); // the Date slot is the later one — must win
+    expect(p.parts_eta_date_stamped).toBe("2026-12-05"); // the Date slot is the later one — must win, TZ-independent
   });
 
   it("LEGAL HOLD is frozen: an all-received parts edit never auto-releases the hold", () => {
@@ -37,7 +38,8 @@ describe("computeTrailerPartsRollup — parent effects of FCR_Collision_Trailer_
       { today: TODAY },
     );
     expect("status" in p).toBe(false); // must NOT advance a legally-held trailer into the pipeline
-    expect(p.parts_available).toBe("Yes"); // non-status effects still run
+    expect(p.parts_available).toBe("Yes"); // neutral informational field still set (SF sets it regardless)
+    expect("all_parts_received_date_stamped" in p).toBe(false); // frozen hold gets NO "ready to schedule" signal
   });
 
   it("not all received → parts_available 'No', no status move", () => {
