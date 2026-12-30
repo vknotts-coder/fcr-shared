@@ -226,6 +226,13 @@ describe("W6 (#75) localLinkage — mint the row's own uuid as sf_id post-severa
     expect(ins.params.filter((p) => p === ref)).toHaveLength(3);
   });
 
+  it("OFF (default): new contact INSERT omits sf_id", async () => {
+    const { db, calls } = fakeDb(() => ({ rows: [], rowCount: 1 }));
+    await resolveContactRef({ newContact: { sfName: "Jane" } }, "001ACME", actor, db);
+    const ins = calls.find((c) => c.text.includes("INSERT INTO fcr_core.unit_contact"))!;
+    expect(ins.text).not.toMatch(/\bsf_id\b/);
+  });
+
   it("ON: a newly created unit (createUnit) stamps its own uuid as sf_id", async () => {
     const { db, calls } = fakeDb(allFound);
     const res = await createUnit(

@@ -45,6 +45,12 @@ export async function buildCustomerInsert(input: CustomerInput, actor: Actor, op
   // localLinkage is on, stamp the row's own uuid as its sf_id so the sf_id-keyed joins keep matching
   // for records created in-app after cutover. OFF (default) = pre-severance behavior (sf_id NULL,
   // reverse-sync mints the real SF Id). Existing rows are never touched.
+  // ⚠ CUTOVER INTERLOCK (consumers): a consuming app MUST NOT enable localLinkage while fcr-dispatch's
+  // reverse-CREATE sync is still live (DISPATCH_PUSH_LIVE=1). That cron selects rows to push WHERE
+  // sf_id IS NULL, so a uuid stamped here makes a freshly-created row look already-synced → it is
+  // silently never pushed to Salesforce (permanent core/SF divergence), and its uuid could be handed
+  // to the SF API as a bogus parent Id. Enable localLinkage ONLY once reverse-create sync is
+  // permanently off (SF severance) — derive both from one severance kill-switch at the app layer.
   if (opts.localLinkage) cols.sf_id = id;
   const changes = diffChanges({}, cols, { numericCols: new Set(), dateCols: new Set(), exclude: new Set(["id", "sf_id", "created_by", "updated_by"]) });
   const keys = Object.keys(cols);
