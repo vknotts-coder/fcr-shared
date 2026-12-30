@@ -184,14 +184,18 @@ export async function createTruckBackorderPart(
   // design — the child row is already committed through the chokepoint above, and this derived shadow write runs
   // as a separate statement (commitWithEvent builds its own single-statement CTE, so a true same-transaction
   // write isn't available on the injected Queryable). A failure must NOT turn a committed create into a caller
-  // error, which a naive retry would DUPLICATE (the INSERT has no idempotency key); the next create/edit on this
-  // truck re-stamps the parent. Runs only when the app lit PARTS_ROLLUP_LIVE.
+  // error, which a naive retry would DUPLICATE (the INSERT has no idempotency key). Recovery: a later child
+  // CREATE on this truck re-stamps all four parent fields (an EDIT re-stamps only parts_eta_date /
+  // parts_on_backorder_received — the SF edit flow is likewise create-only for awaiting_parts_date + the alert
+  // text). Runs only when the app lit PARTS_ROLLUP_LIVE.
   if (opts.rollup) {
     try {
       const today = await chicagoToday(db);
       await applyTruckParentRollup(db, truck.id, computeTruckRollupOnCreate(edits.estimated_arrival_date, today));
-    } catch {
-      /* swallow: the create already succeeded; a failed shadow rollup self-heals on the next parts write */
+    } catch (e) {
+      // The create already succeeded; keep the failure non-fatal but OBSERVABLE — a systematic rollup failure
+      // (e.g. a renamed parent column) would otherwise stay invisible until SF-off, exactly when it starts to matter.
+      console.warn(`[parts-rollup] parent rollup failed on create for truck ${truck.id}; parent not stamped`, e);
     }
   }
 
@@ -305,8 +309,9 @@ export async function updateTruckBackorderPart(
   if (opts.rollup) {
     try {
       await applyTruckParentRollup(db, truck.id, computeTruckRollupOnEdit(dirtyCols, { ...before, ...cols }));
-    } catch {
-      /* swallow: the edit already succeeded; a failed shadow rollup self-heals on the next parts write */
+    } catch (e) {
+      // Non-fatal but observable — see the create path; a systematic rollup failure must not hide until SF-off.
+      console.warn(`[parts-rollup] parent rollup failed on edit for truck ${truck.id}; parent not stamped`, e);
     }
   }
 
