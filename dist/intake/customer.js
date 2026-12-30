@@ -21,7 +21,7 @@ import { isBlank } from "./coerce.js";
 const nn = (v) => (isBlank(v) ? null : v.trim());
 /** Build the customer resolution: an existing ref unchanged (no statement), or a new
  *  fcr_core.customer row's LOCAL UUID + the built INSERT+event statement (not yet executed). */
-export async function buildCustomerInsert(input, actor) {
+export async function buildCustomerInsert(input, actor, opts = {}) {
     if ("existingSfId" in input)
         return { ref: input.existingSfId };
     const c = input.newCustomer;
@@ -37,7 +37,13 @@ export async function buildCustomerInsert(input, actor) {
         created_by: actor.name,
         updated_by: actor.name,
     };
-    const changes = diffChanges({}, cols, { numericCols: new Set(), dateCols: new Set(), exclude: new Set(["id", "created_by", "updated_by"]) });
+    // W6 (#75): at SF severance the app can no longer rely on Salesforce to mint an sf_id. When
+    // localLinkage is on, stamp the row's own uuid as its sf_id so the sf_id-keyed joins keep matching
+    // for records created in-app after cutover. OFF (default) = pre-severance behavior (sf_id NULL,
+    // reverse-sync mints the real SF Id). Existing rows are never touched.
+    if (opts.localLinkage)
+        cols.sf_id = id;
+    const changes = diffChanges({}, cols, { numericCols: new Set(), dateCols: new Set(), exclude: new Set(["id", "sf_id", "created_by", "updated_by"]) });
     const keys = Object.keys(cols);
     const placeholders = keys.map((_, i) => `$${i + 1}`);
     const { text, params } = await eventInsert({ source: "app", resourceType: "customer", resourceId: id, action: "create", actor: { label: actor.name }, changes, metadata: { form: "customer" } }, {
@@ -49,7 +55,7 @@ export async function buildCustomerInsert(input, actor) {
 }
 /** Build the contact resolution: an existing ref unchanged (no statement), or a new
  *  fcr_core.unit_contact row's LOCAL UUID + the built INSERT+event statement (linked to customerRef). */
-export async function buildContactInsert(input, customerRef, actor) {
+export async function buildContactInsert(input, customerRef, actor, opts = {}) {
     if ("existingRef" in input)
         return { ref: input.existingRef };
     const c = input.newContact;
@@ -64,7 +70,9 @@ export async function buildContactInsert(input, customerRef, actor) {
         status: "Active",
         created_by_name: actor.name,
     };
-    const changes = diffChanges({}, cols, { numericCols: new Set(), dateCols: new Set(), exclude: new Set(["id", "created_by_name"]) });
+    if (opts.localLinkage)
+        cols.sf_id = id; // W6 (#75) — see buildCustomerInsert
+    const changes = diffChanges({}, cols, { numericCols: new Set(), dateCols: new Set(), exclude: new Set(["id", "sf_id", "created_by_name"]) });
     const keys = Object.keys(cols);
     const placeholders = keys.map((_, i) => `$${i + 1}`);
     const { text, params } = await eventInsert({ source: "app", resourceType: "unit_contact", resourceId: id, action: "create", actor: { label: actor.name }, changes, metadata: { form: "unit_contact" } }, {
@@ -79,8 +87,8 @@ export async function buildContactInsert(input, customerRef, actor) {
  * fcr_core.customer row (audited) and return its LOCAL UUID. Executes immediately (single-write /
  * sequential-fallback path); createUnits' transactional path uses buildCustomerInsert instead.
  */
-export async function resolveCustomerRef(input, actor, db) {
-    const { ref, statement } = await buildCustomerInsert(input, actor);
+export async function resolveCustomerRef(input, actor, db, opts = {}) {
+    const { ref, statement } = await buildCustomerInsert(input, actor, opts);
     if (statement)
         await db.query(statement.text, statement.params);
     return ref;
@@ -90,8 +98,8 @@ export async function resolveCustomerRef(input, actor, db) {
  * fcr_core.unit_contact row (audited) linked to `customerRef` and return its LOCAL UUID. Executes
  * immediately; createUnits' transactional path uses buildContactInsert instead.
  */
-export async function resolveContactRef(input, customerRef, actor, db) {
-    const { ref, statement } = await buildContactInsert(input, customerRef, actor);
+export async function resolveContactRef(input, customerRef, actor, db, opts = {}) {
+    const { ref, statement } = await buildContactInsert(input, customerRef, actor, opts);
     if (statement)
         await db.query(statement.text, statement.params);
     return ref;
