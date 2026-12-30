@@ -196,3 +196,68 @@ describe("createUnits — create-multiple for one customer", () => {
     expect(calls.some((c) => c.text.includes("INSERT INTO"))).toBe(false);
   });
 });
+
+describe("W6 (#75) localLinkage — mint the row's own uuid as sf_id post-severance", () => {
+  const custInsert = (calls: { text: string; params: unknown[] }[]) =>
+    calls.find((c) => c.text.includes("INSERT INTO fcr_core.customer"))!;
+
+  it("OFF (default): new customer INSERT omits sf_id (NULL — reverse-sync mints it)", async () => {
+    const { db, calls } = fakeDb(() => ({ rows: [], rowCount: 1 }));
+    await resolveCustomerRef({ newCustomer: { sfName: "Acme" } }, actor, db);
+    const ins = custInsert(calls);
+    expect(ins.text).not.toMatch(/\bsf_id\b/); // column not in the INSERT
+  });
+
+  it("ON: new customer INSERT sets sf_id = the row's own uuid (== the returned ref)", async () => {
+    const { db, calls } = fakeDb(() => ({ rows: [], rowCount: 1 }));
+    const ref = await resolveCustomerRef({ newCustomer: { sfName: "Acme" } }, actor, db, { localLinkage: true });
+    const ins = custInsert(calls);
+    expect(ins.text).toMatch(/\bsf_id\b/); // sf_id now in the column list
+    expect(ref).toMatch(UUID_RE);
+    // sf_id == id, and the event-log INSERT also carries resourceId=id → the value appears 3× in params
+    expect(ins.params.filter((p) => p === ref)).toHaveLength(3);
+  });
+
+  it("ON: new contact INSERT sets sf_id = its own uuid", async () => {
+    const { db, calls } = fakeDb(() => ({ rows: [], rowCount: 1 }));
+    const ref = await resolveContactRef({ newContact: { sfName: "Jane" } }, "001ACME", actor, db, { localLinkage: true });
+    const ins = calls.find((c) => c.text.includes("INSERT INTO fcr_core.unit_contact"))!;
+    expect(ins.text).toMatch(/\bsf_id\b/);
+    expect(ins.params.filter((p) => p === ref)).toHaveLength(3);
+  });
+
+  it("OFF (default): new contact INSERT omits sf_id", async () => {
+    const { db, calls } = fakeDb(() => ({ rows: [], rowCount: 1 }));
+    await resolveContactRef({ newContact: { sfName: "Jane" } }, "001ACME", actor, db);
+    const ins = calls.find((c) => c.text.includes("INSERT INTO fcr_core.unit_contact"))!;
+    expect(ins.text).not.toMatch(/\bsf_id\b/);
+  });
+
+  it("ON: a newly created unit (createUnit) stamps its own uuid as sf_id", async () => {
+    const { db, calls } = fakeDb(allFound);
+    const res = await createUnit(
+      trailerSpec,
+      form({ sf_name: "TR-1", fcr_collision_account: "001ACME", fcr_collision_contact: "003JANE", full_vin: "W6LOCALLINKVIN001" }),
+      actor,
+      db,
+      { localLinkage: true },
+    );
+    expect(res.ok).toBe(true);
+    const ins = calls.find((c) => c.text.includes("INSERT INTO fcr_core.trailer"))!;
+    expect(ins.text).toMatch(/\bsf_id\b/);
+    if (res.ok) expect(ins.params.filter((p) => p === res.id)).toHaveLength(3); // id + sf_id + event resourceId
+  });
+
+  it("OFF (default): a newly created unit omits sf_id", async () => {
+    const { db, calls } = fakeDb(allFound);
+    const res = await createUnit(
+      trailerSpec,
+      form({ sf_name: "TR-2", fcr_collision_account: "001ACME", fcr_collision_contact: "003JANE", full_vin: "W6LOCALLINKVIN002" }),
+      actor,
+      db,
+    );
+    expect(res.ok).toBe(true);
+    const ins = calls.find((c) => c.text.includes("INSERT INTO fcr_core.trailer"))!;
+    expect(ins.text).not.toMatch(/\bsf_id\b/);
+  });
+});

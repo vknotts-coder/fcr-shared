@@ -20,7 +20,7 @@ import type { Actor, ContactInput, CreateUnitsResult, CustomerInput, DuplicateHi
 
 // Bookkeeping / identity columns written but NOT business facts — kept out of the audit diff
 // so a re-save (or the create INSERT's own id) emits no phantom field change.
-const BASE_DIFF_EXCLUDE = ["id", "updated_by", "local_edit_at", "created_by", "created_by_name"];
+const BASE_DIFF_EXCLUDE = ["id", "sf_id", "updated_by", "local_edit_at", "created_by", "created_by_name"];
 
 // The two unit tables + their VIN columns — the dedupe guard checks a VIN across BOTH, so a
 // duplicate unit can't be created in either table. Table/column names are package constants
@@ -170,9 +170,13 @@ async function buildUnitStatement(
   spec: IntakeSpec,
   cols: Record<string, unknown>,
   actor: Actor,
+  opts: { localLinkage?: boolean } = {},
 ): Promise<{ id: string; statement: Statement }> {
   const id = randomUUID();
   cols.id = id;
+  // W6 (#75): stamp the unit's own uuid as sf_id when SF can no longer mint one (post-severance).
+  // OFF (default) = sf_id NULL until reverse-sync mints the real SF Id. Existing units untouched.
+  if (opts.localLinkage) cols.sf_id = id;
   cols.created_by = actor.username;
   cols.created_by_name = actor.name;
   cols.updated_by = actor.name;
@@ -211,11 +215,11 @@ export async function createUnit(
   formData: FormData,
   actor: Actor,
   db: Queryable,
-  opts: { confirmDuplicate?: boolean } = {},
+  opts: { confirmDuplicate?: boolean; localLinkage?: boolean } = {},
 ): Promise<SaveResult> {
   const prep = await prepareCreate(spec, formData, db, opts);
   if (!prep.ok) return prep;
-  const { id, statement } = await buildUnitStatement(spec, prep.cols, actor);
+  const { id, statement } = await buildUnitStatement(spec, prep.cols, actor, { localLinkage: opts.localLinkage });
   await db.query(statement.text, statement.params);
   return { ok: true, id, emails: prep.emails };
 }
@@ -257,7 +261,7 @@ export async function createUnits(
   units: FormData[],
   actor: Actor,
   db: Queryable,
-  opts: { confirmDuplicate?: boolean; tx?: TxRunner } = {},
+  opts: { confirmDuplicate?: boolean; tx?: TxRunner; localLinkage?: boolean } = {},
 ): Promise<CreateUnitsResult> {
   // Empty batch → nothing to create; never resolve (and so never orphan) a customer/contact.
   if (units.length === 0) return { customerRef: "", contactRef: "", units: [], ok: false };
@@ -312,8 +316,8 @@ export async function createUnits(
 
   // At least one unit is writable. BUILD the customer + contact + writable-unit statements (no
   // execution yet), reusing each unit's dry-run cols with the now-known real refs.
-  const cust = await buildCustomerInsert(customer, actor);
-  const cont = await buildContactInsert(contact, cust.ref, actor);
+  const cust = await buildCustomerInsert(customer, actor, { localLinkage: opts.localLinkage });
+  const cont = await buildContactInsert(contact, cust.ref, actor, { localLinkage: opts.localLinkage });
   const customerRef = cust.ref;
   const contactRef = cont.ref;
 
@@ -324,7 +328,7 @@ export async function createUnits(
   for (const [i, prep] of dry.entries()) {
     if (!prep.ok) continue;
     const cols = { ...prep.cols, [spec.customerRefColumn]: customerRef, [spec.contactRefColumn]: contactRef };
-    const { id, statement } = await buildUnitStatement(spec, cols, actor);
+    const { id, statement } = await buildUnitStatement(spec, cols, actor, { localLinkage: opts.localLinkage });
     writeStmts.push(statement);
     builtByIndex.set(i, { id, emails: prep.emails });
   }

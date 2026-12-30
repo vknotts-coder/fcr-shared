@@ -26,7 +26,7 @@ const nn = (v: string | null | undefined): string | null => (isBlank(v) ? null :
 
 /** Build the customer resolution: an existing ref unchanged (no statement), or a new
  *  fcr_core.customer row's LOCAL UUID + the built INSERT+event statement (not yet executed). */
-export async function buildCustomerInsert(input: CustomerInput, actor: Actor): Promise<{ ref: string; statement?: Statement }> {
+export async function buildCustomerInsert(input: CustomerInput, actor: Actor, opts: { localLinkage?: boolean } = {}): Promise<{ ref: string; statement?: Statement }> {
   if ("existingSfId" in input) return { ref: input.existingSfId };
   const c = input.newCustomer;
   const id = randomUUID();
@@ -41,7 +41,25 @@ export async function buildCustomerInsert(input: CustomerInput, actor: Actor): P
     created_by: actor.name,
     updated_by: actor.name,
   };
-  const changes = diffChanges({}, cols, { numericCols: new Set(), dateCols: new Set(), exclude: new Set(["id", "created_by", "updated_by"]) });
+  // W6 (#75): at SF severance the app can no longer rely on Salesforce to mint an sf_id. When
+  // localLinkage is on, stamp the row's own uuid as its sf_id so the sf_id-keyed joins keep matching
+  // for records created in-app after cutover. OFF (default) = pre-severance behavior (sf_id NULL,
+  // reverse-sync mints the real SF Id). Existing rows are never touched.
+  // ⚠ CUTOVER INTERLOCK (consumers): a non-NULL sf_id is a platform-wide PROXY for "this row is synced
+  // to Salesforce ⇒ run SF against this id". Stamping a uuid here flips EVERY sf_id-presence guard, so a
+  // consuming app MUST NOT enable localLinkage while ANY live-SF path keyed on sf_id presence is still
+  // wired. Known consumers of the proxy, all of which must be off/severed first:
+  //   (a) fcr-dispatch reverse-CREATE push cron (WHERE sf_id IS NULL, gated by DISPATCH_PUSH_LIVE) — a
+  //       uuid makes a new row look already-synced → silently never pushed (permanent core/SF divergence);
+  //   (b) @fcr/core records/purge.ts purgeDue (item.sfId ? sfDelete/shouldWithhold : skip-SF) — a uuid
+  //       makes purge run SF withhold-probes + the irreversible sfDelete against a non-existent SF Id;
+  //   (c) @fcr/core records/contact-delete.ts (listCustomerContacts `sf_id IS NOT NULL` = "synced ⇒
+  //       deletable" + reassign's saveRecordEdit reverse-sync, a SYNCHRONOUS path NOT gated by
+  //       DISPATCH_PUSH_LIVE) — a brand-new in-app contact's uuid handed to the SF reassign/delete API.
+  // Enable localLinkage ONLY once ALL of (a)-(c) are off at SF severance — derive localLinkage and the
+  // SF write/read-probe paths from ONE severance kill-switch at the app layer, verified before cutover.
+  if (opts.localLinkage) cols.sf_id = id;
+  const changes = diffChanges({}, cols, { numericCols: new Set(), dateCols: new Set(), exclude: new Set(["id", "sf_id", "created_by", "updated_by"]) });
   const keys = Object.keys(cols);
   const placeholders = keys.map((_, i) => `$${i + 1}`);
   const { text, params } = await eventInsert(
@@ -57,7 +75,7 @@ export async function buildCustomerInsert(input: CustomerInput, actor: Actor): P
 
 /** Build the contact resolution: an existing ref unchanged (no statement), or a new
  *  fcr_core.unit_contact row's LOCAL UUID + the built INSERT+event statement (linked to customerRef). */
-export async function buildContactInsert(input: ContactInput, customerRef: string, actor: Actor): Promise<{ ref: string; statement?: Statement }> {
+export async function buildContactInsert(input: ContactInput, customerRef: string, actor: Actor, opts: { localLinkage?: boolean } = {}): Promise<{ ref: string; statement?: Statement }> {
   if ("existingRef" in input) return { ref: input.existingRef };
   const c = input.newContact;
   const id = randomUUID();
@@ -71,7 +89,8 @@ export async function buildContactInsert(input: ContactInput, customerRef: strin
     status: "Active",
     created_by_name: actor.name,
   };
-  const changes = diffChanges({}, cols, { numericCols: new Set(), dateCols: new Set(), exclude: new Set(["id", "created_by_name"]) });
+  if (opts.localLinkage) cols.sf_id = id; // W6 (#75) — see buildCustomerInsert
+  const changes = diffChanges({}, cols, { numericCols: new Set(), dateCols: new Set(), exclude: new Set(["id", "sf_id", "created_by_name"]) });
   const keys = Object.keys(cols);
   const placeholders = keys.map((_, i) => `$${i + 1}`);
   const { text, params } = await eventInsert(
@@ -90,8 +109,8 @@ export async function buildContactInsert(input: ContactInput, customerRef: strin
  * fcr_core.customer row (audited) and return its LOCAL UUID. Executes immediately (single-write /
  * sequential-fallback path); createUnits' transactional path uses buildCustomerInsert instead.
  */
-export async function resolveCustomerRef(input: CustomerInput, actor: Actor, db: Queryable): Promise<string> {
-  const { ref, statement } = await buildCustomerInsert(input, actor);
+export async function resolveCustomerRef(input: CustomerInput, actor: Actor, db: Queryable, opts: { localLinkage?: boolean } = {}): Promise<string> {
+  const { ref, statement } = await buildCustomerInsert(input, actor, opts);
   if (statement) await db.query(statement.text, statement.params);
   return ref;
 }
@@ -101,8 +120,8 @@ export async function resolveCustomerRef(input: CustomerInput, actor: Actor, db:
  * fcr_core.unit_contact row (audited) linked to `customerRef` and return its LOCAL UUID. Executes
  * immediately; createUnits' transactional path uses buildContactInsert instead.
  */
-export async function resolveContactRef(input: ContactInput, customerRef: string, actor: Actor, db: Queryable): Promise<string> {
-  const { ref, statement } = await buildContactInsert(input, customerRef, actor);
+export async function resolveContactRef(input: ContactInput, customerRef: string, actor: Actor, db: Queryable, opts: { localLinkage?: boolean } = {}): Promise<string> {
+  const { ref, statement } = await buildContactInsert(input, customerRef, actor, opts);
   if (statement) await db.query(statement.text, statement.params);
   return ref;
 }

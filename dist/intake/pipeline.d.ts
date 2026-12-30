@@ -16,10 +16,12 @@ import type { Actor, ContactInput, CreateUnitsResult, CustomerInput, DuplicateHi
 export declare function findDuplicates(spec: IntakeSpec, cols: Record<string, unknown>, db: Queryable): Promise<DuplicateHit[]>;
 export declare function createUnit(spec: IntakeSpec, formData: FormData, actor: Actor, db: Queryable, opts?: {
     confirmDuplicate?: boolean;
+    localLinkage?: boolean;
 }): Promise<SaveResult>;
 export declare function createUnits(spec: IntakeSpec, customer: CustomerInput, contact: ContactInput, units: FormData[], actor: Actor, db: Queryable, opts?: {
     confirmDuplicate?: boolean;
     tx?: TxRunner;
+    localLinkage?: boolean;
 }): Promise<CreateUnitsResult>;
 /** When a unit's active-leg STATUS says the customer is handling the move — "Customer Drop Off" on the
  *  pickup leg, "Awaiting Customer Pickup" on the delivery leg — the unit should also carry the matching
