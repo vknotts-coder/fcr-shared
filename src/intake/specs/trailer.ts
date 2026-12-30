@@ -386,10 +386,18 @@ export function computeTrailerPartsRollup(
   const todayStr = opts.today ?? today();
   const patch: Record<string, unknown> = {};
 
+  // Defensive normalization so the aggregate's correctness does not silently depend on every caller: accept a
+  // bare record (degrade to single-record rather than throw a TypeError on a non-iterable), and ALWAYS drop any
+  // soft-deleted row here too — the length>0 + every(all_received) guard below is load-bearing, so a stale
+  // deleted record leaking in must never pin parts_available='No' or block the status move.
+  const recs = (Array.isArray(childRecords) ? childRecords : childRecords ? [childRecords] : []).filter(
+    (r) => r != null && !r.deleted_at,
+  );
+
   // LATEST ETA across EVERY slot of EVERY non-deleted parts record. YYYY-MM-DD sorts lexically ==
   // chronologically, so a string max is correct.
   let latestEta: string | null = null;
-  for (const rec of childRecords) {
+  for (const rec of recs) {
     for (let n = 1; n <= 6; n++) {
       const v = etaToYmd(rec[`eta_part_${n}`]);
       if (v !== null && (latestEta === null || v > latestEta)) latestEta = v;
@@ -402,7 +410,7 @@ export function computeTrailerPartsRollup(
   // "All parts received" is trailer-wide: TRUE only when there is at least one record AND every record is
   // flagged all_parts_received. With no records left (e.g. the last was deleted), nothing is outstanding to
   // mark received — parts_available falls to 'No' and no status move fires.
-  const allReceived = childRecords.length > 0 && childRecords.every((r) => r.all_parts_received === true);
+  const allReceived = recs.length > 0 && recs.every((r) => r.all_parts_received === true);
   patch.parts_available = allReceived ? "Yes" : "No";
 
   if (allReceived) {

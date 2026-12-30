@@ -96,6 +96,25 @@ describe("computeTrailerPartsRollup — trailer-wide aggregate of FCR_Collision_
     expect(p.parts_available).toBe("Yes");
   });
 
+  it("a soft-deleted row is ignored even if it leaks into the set (never pins parts_available='No')", () => {
+    const p = computeTrailerPartsRollup(
+      { status: "Approved", all_parts_received_date_stamped: null },
+      recs(
+        { all_parts_received: true },                              // live, received
+        { all_parts_received: false, deleted_at: "2026-12-01" },   // soft-deleted — must be ignored
+      ),
+      { today: TODAY },
+    );
+    expect(p.parts_available).toBe("Yes"); // the deleted record does not block all-received
+    expect(p.status).toBe("Parts Received");
+  });
+
+  it("degrades (does not throw) if a stale caller passes a single record instead of an array", () => {
+    // @ts-expect-error — exercising the defensive non-array normalization
+    const p = computeTrailerPartsRollup({ status: "Awaiting Parts" }, { eta_part_1: "2026-12-01" }, { today: TODAY });
+    expect(p.parts_eta_date_stamped).toBe("2026-12-01"); // treated as a one-record set, not a TypeError
+  });
+
   it("NO records left (last part deleted) → parts_available 'No', no status move, ETA left untouched", () => {
     const p = computeTrailerPartsRollup({ status: "Parts Received", all_parts_received_date_stamped: "2026-12-10" }, recs(), { today: TODAY });
     expect(p.parts_available).toBe("No"); // nothing outstanding or received — not 'Yes'
