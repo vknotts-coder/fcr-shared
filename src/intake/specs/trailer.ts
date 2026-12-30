@@ -337,14 +337,18 @@ export function applyTrailerStatusEngine(
 
 // ── W3 trailer parts child→parent ROLLUP (SF-decommission cutover) ─────────────────────────────
 // Ports FCR_Collision_Trailer_Parts' PARENT effects (extracted live 2026-12-30) so they keep running after
-// SF-off. UNLIKE the truck rollup (per-event last-write), the trailer flow AGGREGATES across the one record's
-// six flat part slots. Parent-only this slice (Van 2026-12-30): the child per-part received-date auto-stamp +
-// all_parts_received auto-set are OUT of scope (those stay user-entered). Parent effects reproduced:
-//   • parts_eta_date_stamped = the LATEST eta across all six slots (SF's frmLatestPartsETA — ported with its
-//     bug FIXED per Van: SF MAXed eta_part_5 twice and omitted eta_part_6; we MAX all six. Null when none).
-//   • parts_available = 'No' while outstanding, 'Yes' once all received.
-//   • all received (the record's all_parts_received flag) → move the parent to 'Parts Received' + stamp
-//     all_parts_received_date_stamped = today (the Scheduling-queue signal) + parts_available = 'Yes'.
+// SF-off. UNLIKE the truck rollup (per-event last-write across one record), the trailer parent fields are
+// TRAILER-WIDE scalars but trailer_backorder_part is ONE-TO-MANY with the trailer — so this aggregates across
+// ALL of the trailer's non-deleted parts records (each with six flat slots). The caller passes the full set.
+// (SF's own flow was per-record last-write — it clobbered a sibling's value on a multi-record trailer; Van
+// 2026-12-30 chose the correct trailer-wide aggregate over faithfully reproducing that SF bug, same call as
+// fixing the frmLatestPartsETA slot bug.) Parent-only this slice: the child per-part received-date auto-stamp +
+// all_parts_received auto-set are OUT of scope (those stay user-entered). Parent effects:
+//   • parts_eta_date_stamped = the LATEST eta across EVERY slot of EVERY record (SF's frmLatestPartsETA — ported
+//     with its bug FIXED per Van: SF MAXed eta_part_5 twice and omitted eta_part_6; we MAX all six. Null when none).
+//   • parts_available = 'No' while any parts outstanding, 'Yes' once ALL records are all-received.
+//   • ALL records all-received → move the parent to 'Parts Received' + stamp all_parts_received_date_stamped =
+//     today (the Scheduling-queue signal) + parts_available = 'Yes'.
 // The status move is computed through applyTrailerStatusEngine (so it inherits the ladder's stamping) but GATED
 // forward-only + never out of an irreversible terminal (Scrap) — a parts edit must never pull a trailer that is
 // already in repair/delivered BACK to Parts Received, nor un-scrap one. Returns a parent patch; the caller
@@ -376,23 +380,37 @@ function etaToYmd(v: unknown): string | null {
 
 export function computeTrailerPartsRollup(
   before: Record<string, unknown>,
-  childAfter: Record<string, unknown>,
+  childRecords: Record<string, unknown>[],
   opts: { today?: string } = {},
 ): Record<string, unknown> {
   const todayStr = opts.today ?? today();
   const patch: Record<string, unknown> = {};
 
-  // LATEST ETA across all six slots. YYYY-MM-DD sorts lexically == chronologically, so a string max is correct.
+  // Defensive normalization so the aggregate's correctness does not silently depend on every caller: accept a
+  // bare record (degrade to single-record rather than throw a TypeError on a non-iterable), and ALWAYS drop any
+  // soft-deleted row here too — the length>0 + every(all_received) guard below is load-bearing, so a stale
+  // deleted record leaking in must never pin parts_available='No' or block the status move.
+  const recs = (Array.isArray(childRecords) ? childRecords : childRecords ? [childRecords] : []).filter(
+    (r) => r != null && !r.deleted_at,
+  );
+
+  // LATEST ETA across EVERY slot of EVERY non-deleted parts record. YYYY-MM-DD sorts lexically ==
+  // chronologically, so a string max is correct.
   let latestEta: string | null = null;
-  for (let n = 1; n <= 6; n++) {
-    const v = etaToYmd(childAfter[`eta_part_${n}`]);
-    if (v !== null && (latestEta === null || v > latestEta)) latestEta = v;
+  for (const rec of recs) {
+    for (let n = 1; n <= 6; n++) {
+      const v = etaToYmd(rec[`eta_part_${n}`]);
+      if (v !== null && (latestEta === null || v > latestEta)) latestEta = v;
+    }
   }
   // Only STAMP when there is a computed latest ETA. parts_eta_date_stamped is a user-editable trailer field
-  // (not a read-only SF formula), so a parts edit with no slot ETAs must NOT wipe an operator's hand-typed value.
+  // (not a read-only SF formula), so a recompute with no slot ETAs must NOT wipe an operator's hand-typed value.
   if (latestEta !== null) patch.parts_eta_date_stamped = latestEta;
 
-  const allReceived = childAfter.all_parts_received === true;
+  // "All parts received" is trailer-wide: TRUE only when there is at least one record AND every record is
+  // flagged all_parts_received. With no records left (e.g. the last was deleted), nothing is outstanding to
+  // mark received — parts_available falls to 'No' and no status move fires.
+  const allReceived = recs.length > 0 && recs.every((r) => r.all_parts_received === true);
   patch.parts_available = allReceived ? "Yes" : "No";
 
   if (allReceived) {
