@@ -31,6 +31,13 @@ import {
   isEmptyTruckPartRecord,
   validateTruckPartLengths,
 } from "./fields.js";
+import {
+  computeTruckRollupOnCreate,
+  computeTruckRollupOnEdit,
+  hasRollupWrite,
+  type TruckParentRollupPatch,
+} from "./rollup.js";
+import { tzToday } from "../catalog/fields.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function isUuid(v: string): boolean {
@@ -45,6 +52,43 @@ const DIFF_EXCLUDE = new Set(["id", "unit_number", "sf_name", "created_by", "upd
 export interface TruckPartActor {
   username: string;
   name: string;
+}
+
+/**
+ * Write-path options. `rollup` gates the W3 child→parent parts rollup (SF-decommission cutover): default
+ * false = byte-identical to the pre-W3 behavior (Salesforce still owns the parent fields). The app wires this
+ * to its own dark `PARTS_ROLLUP_LIVE` flag and flips it only at SF-off. See ./rollup.ts for the semantics.
+ */
+export interface TruckPartWriteOptions {
+  rollup?: boolean;
+}
+
+/**
+ * Apply the computed parent-truck rollup patch as a BARE UPDATE — deliberately NOT through commitWithEvent and
+ * deliberately NOT touching dispatch_dirty_cols / local_edit_at / updated_at. These parent columns are
+ * reverse-sync targets; stamping the bookkeeping would push them to Salesforce, which must not happen while the
+ * sync is live (the whole point of the dark/shadow design). No event row either: the values are derived from the
+ * child's own audited edit, not an independent human action. A no-op patch writes nothing.
+ */
+async function applyTruckParentRollup(
+  db: Queryable,
+  truckId: string,
+  patch: TruckParentRollupPatch,
+): Promise<void> {
+  if (!hasRollupWrite(patch)) return;
+  const keys = Object.keys(patch) as (keyof TruckParentRollupPatch)[];
+  const setClause = keys.map((k, i) => `${k} = $${i + 1}`).join(", ");
+  await db.query(
+    `UPDATE fcr_core.truck SET ${setClause} WHERE id = $${keys.length + 1} AND deleted_at IS NULL`,
+    [...keys.map((k) => patch[k]), truckId],
+  );
+}
+
+/** Read the business "today" (America/Chicago, YYYY-MM-DD) for the create-path awaiting-parts stamp — built
+ *  from the shared `tzToday` snippet so a timezone-basis change stays a single edit (catalog/fields.ts). */
+async function chicagoToday(db: Queryable): Promise<string> {
+  const { rows } = await db.query<{ today: string }>(`SELECT (${tzToday})::text AS today`);
+  return rows[0]!.today;
 }
 
 export type TruckPartValidationError = { field: string | null; message: string };
@@ -80,6 +124,7 @@ export async function createTruckBackorderPart(
   truckId: string,
   formData: FormData,
   actor: TruckPartActor,
+  opts: TruckPartWriteOptions = {},
 ): Promise<TruckPartSaveResult> {
   const truck = await loadTruck(db, truckId);
   if (!truck) return { ok: false, errors: [{ field: null, message: "Truck not found." }] };
@@ -134,6 +179,26 @@ export async function createTruckBackorderPart(
   // Defensive only: a plain INSERT (no ON CONFLICT / WHERE) affects exactly one row or throws, so `changed` is
   // always true here. Kept as a guard against a future gated-INSERT variant; it cannot fire today.
   if (!changed) return { ok: false, errors: [{ field: null, message: "Could not create the parts record. Try again." }] };
+
+  // W3 rollup (dark): stamp the parent truck's parts fields exactly as the SF create flow did. BEST-EFFORT by
+  // design — the child row is already committed through the chokepoint above, and this derived shadow write runs
+  // as a separate statement (commitWithEvent builds its own single-statement CTE, so a true same-transaction
+  // write isn't available on the injected Queryable). A failure must NOT turn a committed create into a caller
+  // error, which a naive retry would DUPLICATE (the INSERT has no idempotency key). Recovery: a later child
+  // CREATE on this truck re-stamps all four parent fields (an EDIT re-stamps only parts_eta_date /
+  // parts_on_backorder_received — the SF edit flow is likewise create-only for awaiting_parts_date + the alert
+  // text). Runs only when the app lit PARTS_ROLLUP_LIVE.
+  if (opts.rollup) {
+    try {
+      const today = await chicagoToday(db);
+      await applyTruckParentRollup(db, truck.id, computeTruckRollupOnCreate(edits.estimated_arrival_date, today));
+    } catch (e) {
+      // The create already succeeded; keep the failure non-fatal but OBSERVABLE — a systematic rollup failure
+      // (e.g. a renamed parent column) would otherwise stay invisible until SF-off, exactly when it starts to matter.
+      console.warn(`[parts-rollup] parent rollup failed on create for truck ${truck.id}; parent not stamped`, e);
+    }
+  }
+
   return { ok: true, id };
 }
 
@@ -174,6 +239,7 @@ export async function updateTruckBackorderPart(
   truckId: string,
   formData: FormData,
   actor: TruckPartActor,
+  opts: TruckPartWriteOptions = {},
 ): Promise<TruckPartSaveResult> {
   if (!isUuid(partId)) return { ok: false, errors: [{ field: null, message: "Invalid parts record id." }] };
   const truck = await loadTruck(db, truckId);
@@ -234,5 +300,28 @@ export async function updateTruckBackorderPart(
   if (!changed) {
     return { ok: false, errors: [{ field: null, message: "This parts record was changed by someone else — reload and try again." }] };
   }
+
+  // W3 rollup (dark): mirror the SF edit flow — roll a changed+non-null ETA / all-parts-received date up to the
+  // parent truck. Only the fields that moved are stamped (awaiting-date + alert text are create-only in SF).
+  // `changes` IsChanged ⇔ the field is in dirtyCols; `{ ...before, ...cols }` is the post-edit child row.
+  // BEST-EFFORT, same rationale as the create path: the child edit already committed; a failed shadow rollup
+  // must not surface as an edit error, and the next parts write re-stamps the parent.
+  if (opts.rollup) {
+    try {
+      await applyTruckParentRollup(db, truck.id, computeTruckRollupOnEdit(dirtyCols, { ...before, ...cols }));
+    } catch (e) {
+      // Non-fatal but observable — see the create path; a systematic rollup failure must not hide until SF-off.
+      console.warn(`[parts-rollup] parent rollup failed on edit for truck ${truck.id}; parent not stamped`, e);
+    }
+  }
+
   return { ok: true, id: partId };
 }
+
+// Re-export the W3 rollup public surface so consumers/tests have one entry point (@fcr/core/parts).
+export {
+  TRUCK_BACKORDER_ALERT_TEXT,
+  computeTruckRollupOnCreate,
+  computeTruckRollupOnEdit,
+} from "./rollup.js";
+export type { TruckParentRollupPatch } from "./rollup.js";
